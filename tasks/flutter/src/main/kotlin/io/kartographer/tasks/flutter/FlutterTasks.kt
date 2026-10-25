@@ -25,6 +25,7 @@ data class FlutterRunInputs(
     var config: String,
     var mode: String,
     var wasm: String,
+    var dtd: Boolean,
     var target: String,
     var webPort: String?,
     var webHostname: String?,
@@ -36,6 +37,9 @@ class FlutterRunOutputs : OutputSet() {
     val debugEndpoint = output<String>("debugEndpoint")
     val vmServiceUri = output<String>("vmServiceUri")
     val devToolsUri = output<String>("devToolsUri")
+
+    /** WebSocket endpoint of the Dart Tooling Daemon hosted by this run. */
+    val dtdUri = output<String>("dtdUri")
 }
 
 open class FlutterRun(name: String) : Task<FlutterRunInputs, FlutterRunOutputs>(name) {
@@ -49,6 +53,17 @@ open class FlutterRun(name: String) : Task<FlutterRunInputs, FlutterRunOutputs>(
         .withCLI("mode", "Build mode") { completeWith("debug", "profile", "release") }
     val wasm = property<String> { set("false") }
         .withCLI("wasm", "Compile to WebAssembly (web devices only)") { completeWith("true", "false") }
+
+    /**
+     * Hosts the Dart Tooling Daemon for this run and publishes its endpoint as
+     * [FlutterRunOutputs.dtdUri]. A DTD lets an external MCP client attach to
+     * the app that is already running (widget tree, runtime errors, hot reload)
+     * instead of launching a second instance. Opt-in so pipelines on older
+     * Flutter SDKs, which do not know `--print-dtd`, keep working unchanged.
+     */
+    val dtd = property<Boolean> { set(false) }
+        .withCLI("dtd", "Host the Dart Tooling Daemon and expose its URI") { completeWith("true", "false") }
+
     val target = property<String> { set("lib/main.dart") }
     val webPort = property<String>()
     val webHostname = property<String>()
@@ -64,7 +79,7 @@ open class FlutterRun(name: String) : Task<FlutterRunInputs, FlutterRunOutputs>(
     }
 
     override suspend fun buildInputs(context: ExecutionContext) = FlutterRunInputs(
-        device.get(), config.get(), mode.get(), wasm.get(), target.get(), webPort.orNull(),
+        device.get(), config.get(), mode.get(), wasm.get(), dtd.get(), target.get(), webPort.orNull(),
         webHostname.orNull(), flutterBin.get(), args.toList()
     )
     override fun buildOutputs() = FlutterRunOutputs()
@@ -79,6 +94,7 @@ open class FlutterRun(name: String) : Task<FlutterRunInputs, FlutterRunOutputs>(
             
             if (inputSet.mode == "profile") args("--profile")
             if (inputSet.mode == "release") args("--release")
+            if (inputSet.dtd) args("--print-dtd")
             
             args("-t", inputSet.target)
             args("--dart-define=CITYSCAPE_CONFIG=$configPath")
@@ -103,6 +119,9 @@ open class FlutterRun(name: String) : Task<FlutterRunInputs, FlutterRunOutputs>(
                 endpoints.devToolsUri?.let {
                     context.emitOutput(outputs.devToolsUri, it)
                 }
+                endpoints.dtdUri?.let {
+                    context.emitOutput(outputs.dtdUri, it)
+                }
             }
         }
         return when (result) {
@@ -115,7 +134,8 @@ open class FlutterRun(name: String) : Task<FlutterRunInputs, FlutterRunOutputs>(
 data class FlutterEndpoints(
     val debugEndpoint: String? = null,
     val vmServiceUri: String? = null,
-    val devToolsUri: String? = null
+    val devToolsUri: String? = null,
+    val dtdUri: String? = null
 )
 
 fun parseFlutterEndpoints(line: String): FlutterEndpoints {
@@ -125,14 +145,34 @@ fun parseFlutterEndpoints(line: String): FlutterEndpoints {
     val vmMatch = Regex("""(?:Dart VM Service|Observatory debugger|Dart VM service).*?is available at:\s*(https?://\S+|ws://\S+)""", RegexOption.IGNORE_CASE).find(line)
         ?: Regex("""(?:Connecting to VM Service at|Debug service listening on)\s*(ws://\S+|https?://\S+)""", RegexOption.IGNORE_CASE).find(line)
 
+    val dtdMatch = Regex("""(?:Dart Tooling Daemon).*?is available at:\s*(wss?://\S+|https?://\S+)""", RegexOption.IGNORE_CASE).find(line)
+
     val vmService = vmMatch?.groupValues?.get(1)
     val debugEndpoint = vmService?.let { toWebSocketEndpoint(it) }
+    val dtdUri = dtdMatch?.groupValues?.get(1)?.let { toDtdEndpoint(it) }
 
     return FlutterEndpoints(
         debugEndpoint = debugEndpoint,
         vmServiceUri = vmService,
-        devToolsUri = devTools
+        devToolsUri = devTools,
+        dtdUri = dtdUri
     )
+}
+
+/**
+ * DTD clients need a WebSocket URI, while `flutter run` may print either scheme.
+ * Unlike the VM service endpoint the DTD path is already complete, so no `/ws`
+ * suffix is appended.
+ */
+private fun toDtdEndpoint(uri: String): String {
+    val trimmed = uri.trim().trimEnd(',', ';')
+    return when {
+        trimmed.startsWith("ws://", ignoreCase = true) -> trimmed
+        trimmed.startsWith("wss://", ignoreCase = true) -> trimmed
+        trimmed.startsWith("http://", ignoreCase = true) -> "ws://" + trimmed.substring("http://".length)
+        trimmed.startsWith("https://", ignoreCase = true) -> "wss://" + trimmed.substring("https://".length)
+        else -> trimmed
+    }
 }
 
 private fun toWebSocketEndpoint(uri: String): String {
