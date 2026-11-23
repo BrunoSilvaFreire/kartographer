@@ -5,11 +5,14 @@ on:
     branches: [master, "feat/**", "codex/**"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -32,16 +35,28 @@ jobs:
         shell: bash
         run: sudo apt-get update && sudo apt-get install -y rpm
 
-      - name: Build and assemble the distribution
+      # Linux runs everything: unit tests, the Gherkin suite, the merged coverage report and the
+      # per-module 80% gate, plus the native installers. `coverage` owns the test run; adding
+      # `build` as well would only repeat tasks Gradle already deduplicates, but build also
+      # assembles the jars the distribution rides on.
+      - name: Build, test and enforce coverage (Linux)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          # The daemon and integration suites drive POSIX shells and signals, so they run on
-          # Linux. Windows is covered by compilation plus the bundle smoke test below.
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            ./gradlew build :dist:distZip :dist:packageMsi -x :daemon:test -x :integration-tests:test
-          else
-            ./gradlew build :dist:distZip :dist:distTar :dist:packageDeb :dist:packageRpm
-          fi
+          ./gradlew build coverage \
+            :dist:distZip :dist:distTar :dist:packageDeb :dist:packageRpm \
+            --console=plain
+
+      # Windows keeps the unit tests and the MSI. The daemon and Gherkin suites drive POSIX
+      # shells and signals, so they stay on Linux; the bundle smoke test below still proves the
+      # packaged CLI and daemon handshake on Windows.
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ./gradlew build :dist:distZip :dist:packageMsi \
+            -x :daemon:test -x :integration-tests:test \
+            --console=plain
 
       - name: Verify the native installer was produced
         shell: bash
@@ -51,6 +66,17 @@ jobs:
           else
             ls dist/build/distributions/*.deb dist/build/distributions/*.rpm
           fi
+
+      - name: Upload coverage report
+        if: always() && runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            build/reports/jacoco/coverageReport
+            */build/reports/jacoco/test
+            */*/build/reports/jacoco/test
+          if-no-files-found: ignore
 
       - name: Smoke test the bundle (Linux)
         if: runner.os != 'Windows'
@@ -65,6 +91,15 @@ jobs:
           export KARTOGRAPHER_DAEMON_SOCKET="$WORK/daemon.sock"
           "$WORK"/kartographer-*/bin/kartographer --help
           "$WORK"/kartographer-*/bin/kartographer -d "$WORK/proj" tasks
+
+      - name: Build and smoke test the container image (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :dist:stageBundle --console=plain -q
+          docker build -f dist/docker/Dockerfile -t kartographer:ci dist/build/bundle
+          docker run --rm kartographer:ci --help
 
       - name: Smoke test the bundle (Windows)
         if: runner.os == 'Windows'
