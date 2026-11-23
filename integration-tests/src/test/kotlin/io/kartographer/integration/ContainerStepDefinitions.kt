@@ -109,4 +109,96 @@ class ContainerStepDefinitions {
         val task = tasks[TaskId(name)] as Task<*, *>
         kotlin.test.assertFalse(task.requiresElevation, "Expected task to not require elevation")
     }
+
+    @When("we execute the container group {string}")
+    fun when_execute_group(name: String) = runBlocking {
+        val group = tasks[TaskId(name)]
+            ?: throw IllegalArgumentException("Container group $name not found")
+        val context = ExecutionContext(
+            projectDir = projectDir ?: Files.createTempDirectory("karto-container-test"),
+            worker = Worker(WorkerId("test-worker")),
+            executionEnvironment = mockExecutionEnv
+        )
+        capturedCommands.clear()
+        executionResult = ConcurrentScheduler(tasks).execute(group, context, checkTopology = { true })
+    }
+
+    @Then("the execution result should succeed")
+    fun then_result_success() {
+        assertTrue(executionResult is ExecutionResult.Success<*>, "Expected Success, got $executionResult")
+    }
+
+    @Then("the container task {string} should depend on {string}")
+    fun then_container_task_depends_on(name: String, dependency: String) {
+        val task = tasks[TaskId(name)] as? Task<*, *>
+            ?: throw IllegalArgumentException("Task $name not found")
+        val dependencies = task.dependencyObjects.map { it.name }.toSet()
+        assertTrue(
+            dependency in dependencies,
+            "Task '$name' should depend on '$dependency', but depends on $dependencies"
+        )
+    }
+
+    @Then("the container task {string} should acquire the {string} semaphore with {int} permits")
+    fun then_container_task_acquires_semaphore(name: String, resource: String, permits: Int) {
+        val task = tasks[TaskId(name)] as? Task<*, *>
+            ?: throw IllegalArgumentException("Task $name not found")
+        assertTrue(
+            SemaphoreHandle(resource, permits) in task.semaphores,
+            "Task '$name' should acquire $resource/$permits, but acquires ${task.semaphores}"
+        )
+    }
+
+    @Then("the container task {string} should acquire no semaphores")
+    fun then_container_task_acquires_nothing(name: String) {
+        val task = tasks[TaskId(name)] as? Task<*, *>
+            ?: throw IllegalArgumentException("Task $name not found")
+        assertTrue(task.semaphores.isEmpty(), "Task '$name' should acquire no semaphores, got ${task.semaphores}")
+    }
+
+    @Then("the container push {string} should read the build invocation {string}")
+    fun then_push_reads_build_invocation(name: String, invocation: String) {
+        val push = tasks[TaskId(name)] as? ContainerPush
+            ?: throw IllegalArgumentException("ContainerPush $name not found")
+        assertEquals(
+            invocation,
+            push.imageRef.producingInvocation?.id,
+            "Push '$name' should read the plain build invocation instead of minting a parametrized one"
+        )
+    }
+
+    @Then("exactly {int} container build commands should have run")
+    fun then_exact_build_commands(expected: Int) {
+        val builds = capturedCommands.filter { it.contains(" build ") }
+        assertEquals(expected, builds.size, "Expected $expected build commands, got: $capturedCommands")
+    }
+
+    @Then("exactly {int} container push commands should have run")
+    fun then_exact_push_commands(expected: Int) {
+        val pushes = capturedCommands.filter { it.contains(" push ") }
+        assertEquals(expected, pushes.size, "Expected $expected push commands, got: $capturedCommands")
+    }
+
+    @Then("the container command containing {string} should run before the command containing {string}")
+    fun then_container_command_order(first: String, second: String) {
+        val firstIndex = capturedCommands.indexOfFirst { first in it }
+        val secondIndex = capturedCommands.indexOfFirst { second in it }
+        assertTrue(firstIndex >= 0, "No command contained '$first'. Commands: $capturedCommands")
+        assertTrue(secondIndex >= 0, "No command contained '$second'. Commands: $capturedCommands")
+        assertTrue(
+            firstIndex < secondIndex,
+            "'$first' (index $firstIndex) should run before '$second' (index $secondIndex)"
+        )
+    }
+
+    @Then("every container build command should contain:")
+    fun then_every_build_command_contains(pieces: List<String>) {
+        val builds = capturedCommands.filter { it.contains(" build ") }
+        assertTrue(builds.isNotEmpty(), "No container build command was executed")
+        for (build in builds) {
+            for (piece in pieces) {
+                assertTrue(piece in build, "Build command did not contain '$piece': $build")
+            }
+        }
+    }
 }
