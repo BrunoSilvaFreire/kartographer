@@ -129,4 +129,95 @@ class RemoteEventsTest {
         assertEquals(0, taskExecutionInfo.progressStatesCount)
         assertTrue(taskExecutionInfo.progressStatesList.isEmpty())
     }
+
+    @Test
+    fun testEveryStreamMessageMapsToAnExecutionEvent() {
+        val events = listOf(
+            runServerMessage { taskQueued = taskQueued { task = "q"; invocationId = "q#1" } },
+            runServerMessage { taskStarted = taskStarted { task = "s"; invocationId = "s#1" } },
+            runServerMessage { taskReady = taskReady { task = "r"; invocationId = "r#1"; outputs.put("o", "1") } },
+            runServerMessage { taskStopped = taskStopped { task = "x"; invocationId = "x#1" } },
+            runServerMessage {
+                taskOutput = taskOutput { task = "o"; invocationId = "o#1"; line = "hi"; isError = true }
+            },
+            runServerMessage {
+                taskOutputProduced = taskOutputProduced {
+                    task = "p"; invocationId = "p#1"; name = "out"; value = "v"; isSecret = true
+                }
+            },
+            runServerMessage {
+                taskCompleted = taskCompleted {
+                    task = "c"; invocationId = "c#1"; status = RunStatus.RUN_SUCCESS; outputs.put("k", "v")
+                }
+            }
+        )
+
+        val converted = events.map { RemoteEvents.toExecutionEvent(it) }
+        assertTrue(converted[0] is ExecutionEvent.TaskQueued)
+        assertTrue(converted[1] is ExecutionEvent.TaskStarted)
+        assertTrue(converted[2] is ExecutionEvent.TaskReady)
+        assertTrue((converted[2] as ExecutionEvent.TaskReady).outputs["o"] == "1")
+        assertTrue((converted[2] as ExecutionEvent.TaskReady).task.lifecycle == io.kartographer.core.model.TaskLifecycle.SERVICE)
+        assertTrue(converted[3] is ExecutionEvent.TaskStopped)
+        assertTrue((converted[4] as ExecutionEvent.TaskOutput).isError)
+        assertTrue((converted[5] as ExecutionEvent.TaskOutputProduced).secret)
+        assertTrue((converted[6] as ExecutionEvent.TaskCompleted).outputs["k"] == "v")
+    }
+
+    @Test
+    fun testPipelineStartedGraphHonoursConditionsAndIgnoresUnknownDependencies() {
+        val message = runServerMessage {
+            pipelineStarted = pipelineStarted {
+                totalTasks = 3
+                graph.add(resolvedNode { name = "a"; invocationId = "a#1" })
+                graph.add(
+                    resolvedNode {
+                        name = "b"
+                        invocationId = "b#1"
+                        lifecycle = io.kartographer.daemon.proto.TaskLifecycle.TASK_SERVICE
+                        dependencies.add(
+                            resolvedDependency {
+                                invocationId = "a#1"
+                                displayName = "a"
+                                condition = io.kartographer.daemon.proto.DependencyCondition.DEPENDENCY_READY
+                            }
+                        )
+                        dependencies.add(
+                            resolvedDependency {
+                                invocationId = "ghost#1"
+                                displayName = "ghost"
+                            }
+                        )
+                    }
+                )
+            }
+        }
+
+        val event = RemoteEvents.toExecutionEvent(message) as ExecutionEvent.PipelineStarted
+        assertEquals(3, event.totalTasks)
+        assertEquals(2, event.graph.size)
+        val b = event.graph.allVerticesIndices().first { event.graph.vertex(it)!!.name == "b" }
+        assertEquals(setOf(io.kartographer.core.model.DependencyCondition.READY), event.graph.edgesFrom(b).values.toSet())
+        assertEquals(io.kartographer.core.model.TaskLifecycle.SERVICE, event.graph.vertex(b)!!.lifecycle)
+    }
+
+    @Test
+    fun testUnknownProtoStatusFallsBackToRunning() {
+        assertEquals(ProgressStatus.RUNNING, RemoteEvents.fromProto(ProgressStatusProto.UNRECOGNIZED))
+    }
+
+    @Test
+    fun testFailureResultsCarrySensibleDefaults() {
+        val cancelled = RemoteEvents.toResult(RunStatus.RUN_CANCELLED, "", 0) as ExecutionResult.Failure
+        assertEquals("Run cancelled", cancelled.error.message)
+        assertEquals(130, cancelled.exitCode)
+
+        val explicitCancel = RemoteEvents.toResult(RunStatus.RUN_CANCELLED, "stopped by user", 9) as ExecutionResult.Failure
+        assertEquals("stopped by user", explicitCancel.error.message)
+        assertEquals(9, explicitCancel.exitCode)
+
+        val failed = RemoteEvents.toResult(RunStatus.RUN_FAILURE, "", 0) as ExecutionResult.Failure
+        assertEquals("Task failed", failed.error.message)
+        assertEquals(1, failed.exitCode)
+    }
 }

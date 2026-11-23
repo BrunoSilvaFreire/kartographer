@@ -44,4 +44,12 @@ tasks.startScripts {
 
 tasks.test {
     useJUnitPlatform()
+    // Command tests drive the real daemon-facing code against an in-process fake daemon
+    // (see FakeDaemon in the test sources). Pointing the CLI's socket override at a path
+    // inside this module's build directory keeps the tests hermetic: they never touch a
+    // developer's running daemon or leave a socket behind in $HOME.
+    environment(
+        "KARTOGRAPHER_DAEMON_SOCKET",
+        layout.buildDirectory.file("test-daemon/daemon.sock").get().asFile.absolutePath
+    )
 }

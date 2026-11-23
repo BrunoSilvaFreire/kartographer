@@ -648,7 +648,9 @@ class StatusCommand : CliktCommand(name = "status", help = "Alias for 'ps': list
             }
             return
         }
-        ps.echoTable(response.runsList)
+        // PsCommand.echoTable cannot be used here: this StatusCommand instance is the one that
+        // was parsed, and a freshly constructed PsCommand has no context to echo through.
+        echo(ps.formatTable(response.runsList))
     }
 }
 

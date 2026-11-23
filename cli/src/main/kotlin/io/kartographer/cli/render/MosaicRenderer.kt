@@ -7,9 +7,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.jakewharton.mosaic.LocalTerminalState
+import com.jakewharton.mosaic.Mosaic
 import com.jakewharton.mosaic.layout.onKeyEvent
 import com.jakewharton.mosaic.modifier.Modifier
 import com.jakewharton.mosaic.runMosaic
+import com.jakewharton.mosaic.terminal.Terminal
 import com.jakewharton.mosaic.ui.Color
 import com.jakewharton.mosaic.ui.Column
 import com.jakewharton.mosaic.ui.Layout
@@ -24,6 +26,7 @@ import io.kartographer.core.model.ProgressStatus
 import io.kartographer.core.model.graph.AdjacencyList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -228,7 +231,12 @@ private fun nodeLabel(
     return "$marker$glyph$short$prog"
 }
 
-class MosaicRenderer : Renderer, PromptRenderer {
+/**
+ * @param terminal when non-null, the UI is composed against this terminal instead of binding the
+ *   process's controlling TTY. Production passes nothing; tests pass a fake terminal so the
+ *   composables and key handling can be exercised headlessly.
+ */
+class MosaicRenderer(private val terminal: Terminal? = null) : Renderer, PromptRenderer {
     private val progressTimings = mutableMapOf<String, ProgressFormatters.Timing>()
     override val events = Channel<ExecutionEvent>(Channel.UNLIMITED)
     override val promptAnswers = Channel<PromptAnswer>(Channel.UNLIMITED)
@@ -240,7 +248,7 @@ class MosaicRenderer : Renderer, PromptRenderer {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun render() {
-        runMosaic {
+        val content: @Composable () -> Unit = {
             var state by remember { mutableStateOf(PipelineViewState()) }
             var selected by remember { mutableStateOf<String?>(null) }
             var prompt by remember { mutableStateOf<PromptRequest?>(null) }
@@ -323,6 +331,17 @@ class MosaicRenderer : Renderer, PromptRenderer {
                     }
                 }
             )
+        }
+
+        val injected = terminal
+        if (injected == null) {
+            runMosaic { content() }
+        } else {
+            // The public Mosaic factory is the injectable form of runMosaic: it composes against
+            // the terminal it is given instead of the process's TTY.
+            val mosaic = Mosaic(currentCoroutineContext(), {}, injected)
+            mosaic.setContent(content)
+            mosaic.awaitComplete()
         }
     }
 
