@@ -57,36 +57,7 @@ tasks.test {
         systemProperty("cucumber.filter.tags", filterTags)
     }
 
-    finalizedBy(tasks.jacocoTestReport)
-}
-
-tasks.jacocoTestReport {
-    val subprojects = listOf(
-        project(":core"),
-        project(":cli"),
-        project(":tasks:go"),
-        project(":tasks:proto"),
-        project(":tasks:gradle"),
-        project(":tasks:containers"),
-        project(":tasks:python"),
-        project(":tasks:flutter"),
-        project(":tasks:pulumi"),
-        project(":tasks:ansible"),
-        project(":tasks:apt")
-    )
-
-    executionData.setFrom(fileTree(layout.buildDirectory) {
-        include("jacoco/*.exec")
-    })
-
-    additionalSourceDirs.setFrom(files(subprojects.map { it.projectDir.resolve("src/main/kotlin") }))
-    additionalClassDirs.setFrom(files(subprojects.map { it.layout.buildDirectory.dir("classes/kotlin/main") }))
-
-    reports {
-        html.required.set(true)
-        xml.required.set(true)
-        csv.required.set(false)
-    }
-
-    dependsOn(subprojects.map { it.tasks.named("compileKotlin") })
+    // Coverage is merged and gated at the root: `./gradlew coverage` runs this suite plus every
+    // unit test and produces one per-module report. The previous aggregate report here mixed
+    // module classes into this module's report and could not enforce a per-module rule.
 }
