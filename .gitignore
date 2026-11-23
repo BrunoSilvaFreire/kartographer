@@ -3,6 +3,11 @@ build/
 out/
 .idea/
 .zed/
+.agents/
+.junie/
+.opencode/
+.kotlin/
+.background_output_*.txt
 *.iml
 *.ipr
 *.iws
