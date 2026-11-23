@@ -78,6 +78,38 @@ class MainTest {
     }
 
     @Test
+    fun `stdin polling reads when bytes are available`() {
+        val input = java.io.ByteArrayInputStream("hello".toByteArray())
+        val buffer = ByteArray(2)
+
+        assertEquals(2, readAvailableInput(input, buffer))
+        assertEquals("he", String(buffer))
+    }
+
+    @Test
+    fun `rewriteArgs keeps an equals-form task property`() {
+        assertEquals(
+            listOf("run", "task", "-P", "version=1.1.0-rc1"),
+            rewriteArgs(listOf("run", "task", "--version=1.1.0-rc1"))
+        )
+    }
+
+    @Test
+    fun `rewriteArgs leaves non-run long flags alone`() {
+        assertEquals(
+            listOf("ps", "--json"),
+            rewriteArgs(listOf("ps", "--json"))
+        )
+    }
+
+    @Test
+    fun `run UI honours an explicit plain request even when interactive`() {
+        assertEquals("plain", resolveUi("plain", "auto", interactive = true))
+        assertEquals("tui", resolveUi(null, "auto", interactive = true))
+        assertEquals("plain", resolveUi("other", "auto", interactive = false))
+    }
+
+    @Test
     fun `run UI uses preference unless explicitly overridden`() {
         assertEquals("plain", resolveUi(null, "plain", interactive = true))
         assertEquals("tui", resolveUi("tui", "plain", interactive = false))
