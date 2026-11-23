@@ -1,0 +1,70 @@
+name: Feature request
+description: Suggest a capability, a new task type, or an improvement
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The most useful feature requests describe the pipeline you are trying to write, not only
+        the flag or API you want. If you are unsure how to model something with today's
+        Kartographer, a
+        [Discussion](https://github.com/BrunoSilvaFreire/kartographer/discussions) is a better
+        first stop.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The pipeline, project or workflow that Kartographer does not support well today.
+      placeholder: |
+        I want to run ... as part of ...
+        Today I have to ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: The behaviour, task type, CLI option or documentation change you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround today
+      description: How you get this done now, if at all (a shell task, another tool, a script).
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Kartographer does this touch?
+      multiple: true
+      options:
+        - Task type (tasks/*)
+        - Pipeline DSL / scripting
+        - Scheduler and dependencies
+        - CLI and rendering
+        - Daemon and remote execution
+        - Packaging and installation
+        - Documentation and onboarding
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you be willing to contribute it?
+      options:
+        - "Yes, with guidance"
+        - "Yes, I have a patch ready"
+        - "No, but I can test it"
+        - "No"
+    validations:
+      required: false

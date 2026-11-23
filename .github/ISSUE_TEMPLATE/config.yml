@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and "how would I model this?"
+    url: https://github.com/BrunoSilvaFreire/kartographer/discussions
+    about: Ask about a pipeline design, share a karto.kts, or discuss an approach before filing an issue.
+  - name: Onboarding guide
+    url: https://github.com/BrunoSilvaFreire/kartographer/blob/main/docs/onboarding.md
+    about: Prerequisites, karto doctor, installing the agent skills, and a first karto.kts.
+  - name: Check your machine first
+    url: https://github.com/BrunoSilvaFreire/kartographer/blob/main/docs/onboarding.md#check-your-machine-with-karto-doctor
+    about: Run `karto doctor --json` and paste its output into a bug report; it explains most first-run failures.

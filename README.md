@@ -28,6 +28,22 @@ must cap expensive resources, or should run the same graph locally and on remote
 smaller, ubiquitous and perfectly adequate. Kartographer earns its JVM when the graph, not the
 command, is the hard part.
 
+## Getting started
+
+[`docs/onboarding.md`](docs/onboarding.md) is the full path from a fresh machine to a first
+pipeline: prerequisites, install options, `karto doctor`, the bundled agent skills, and a
+troubleshooting table.
+
+```bash
+karto doctor            # Java 21, ./gradlew, Git, Docker/nerdctl and a POSIX shell, in one table
+karto doctor --json     # the same checks as machine-readable output
+karto skills install    # install the bundled agent skills for your AI coding agent
+```
+
+If something fails unexpectedly, run `karto doctor --json` and open an issue — the
+[bug report](.github/ISSUE_TEMPLATE/bug_report.yml) template asks for exactly that, and
+[feature requests](.github/ISSUE_TEMPLATE/feature_request.yml) are welcome too.
+
 ## Installation
 
 The `.deb`, `.rpm` and `.msi` packages are self-contained (they bundle a trimmed Java runtime).
