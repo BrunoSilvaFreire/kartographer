@@ -202,6 +202,70 @@ class LocalProtocolServerTest {
     }
 
     @Test
+    fun `unsupported requests receive a protocol error`(@TempDir dir: File) {
+        val socket = startServer(dir)
+        LocalProtocol.Client.connect(socket.toPath()).use { client ->
+            val response = client.call(localRequest { })
+            assertEquals(LocalResponse.ResponseCase.ERROR, response.responseCase)
+            assertEquals(2, response.error.code)
+            assertTrue(response.error.message.contains("Unsupported request"))
+        }
+    }
+
+    @Test
+    fun `shutdown is acknowledged over the local protocol`(@TempDir dir: File) {
+        val socket = startServer(dir)
+        LocalProtocol.Client.connect(socket.toPath()).use { client ->
+            val response = client.call(localRequest { shutdown = io.kartographer.daemon.proto.shutdownRequest { } })
+            assertEquals(LocalResponse.ResponseCase.SHUTDOWN, response.responseCase)
+            assertTrue(response.shutdown.accepted)
+        }
+    }
+
+    @Test
+    fun `a malformed frame produces an error response instead of killing the daemon`(@TempDir dir: File) {
+        val socket = startServer(dir)
+        java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).use { channel ->
+            channel.connect(java.net.UnixDomainSocketAddress.of(socket.toPath()))
+            val frame = java.nio.ByteBuffer.allocate(5).order(java.nio.ByteOrder.BIG_ENDIAN)
+            frame.putInt(1).put(0x7f).flip()
+            while (frame.hasRemaining()) channel.write(frame)
+
+            val payload = LocalProtocol.readFrame(channel)
+            assertNotNull(payload)
+            val response = LocalResponse.parseFrom(payload)
+            assertEquals(LocalResponse.ResponseCase.ERROR, response.responseCase)
+            assertEquals(1, response.error.code)
+        }
+
+        // The accept loop survives a bad client.
+        LocalProtocol.Client.connect(socket.toPath()).use { client ->
+            assertEquals(
+                LocalResponse.ResponseCase.DAEMON_INFO,
+                client.call(localRequest { daemonInfo = daemonInfoRequest { } }).responseCase
+            )
+        }
+    }
+
+    @Test
+    fun `creates missing socket directories and replaces a stale socket file`(@TempDir dir: File) {
+        val socket = File(dir, "nested/deep/daemon.sock")
+        socket.parentFile.mkdirs()
+        socket.writeText("stale")
+        server = LocalProtocolServer(socket, KartographerDaemonService()).also { it.start() }
+
+        assertTrue(socket.exists())
+        assertEquals("daemon.sock", socket.name)
+
+        LocalProtocol.Client.connect(socket.toPath()).use { client ->
+            assertEquals(
+                LocalResponse.ResponseCase.DAEMON_INFO,
+                client.call(localRequest { daemonInfo = daemonInfoRequest { } }).responseCase
+            )
+        }
+    }
+
+    @Test
     fun `interactive stdin is forwarded to running task`(@TempDir dir: File) {
         val socket = startServer(dir)
         File(dir, "karto.kts").writeText(
