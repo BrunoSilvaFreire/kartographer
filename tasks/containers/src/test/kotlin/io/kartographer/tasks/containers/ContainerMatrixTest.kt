@@ -7,6 +7,7 @@ import io.kartographer.core.model.ExecutionContext
 import io.kartographer.core.model.ExecutionResult
 import io.kartographer.core.model.InputSet
 import io.kartographer.core.model.OutputSet
+import io.kartographer.core.model.SemaphoreHandle
 import io.kartographer.core.model.Worker
 import io.kartographer.core.model.WorkerId
 import io.kartographer.dsl.NodeRegistry
@@ -31,6 +32,7 @@ class ContainerMatrixTest {
         requireImmutableTag: Boolean = false,
         releaseTag: String = "v1.2.3",
         images: List<ContainerImage> = this.images,
+        maxConcurrentBuilds: Int = 2,
     ): NodeRegistry {
         val registry = NodeRegistry()
         TaskRegistry.withRegistry(registry) {
@@ -44,6 +46,7 @@ class ContainerMatrixTest {
                         client = ContainerClient.NERDCTL_ROOTFUL,
                         platforms = listOf("linux/amd64"),
                         requireImmutableTag = requireImmutableTag,
+                        maxConcurrentBuilds = maxConcurrentBuilds,
                     )
                 }
             }
@@ -54,9 +57,6 @@ class ContainerMatrixTest {
     private fun NodeRegistry.deps(path: String): Set<String> =
         (nodes.getValue(TaskId(path)) as Task<*, *>).dependencyObjects.map { it.name }.toSet()
 
-    private fun NodeRegistry.pushDeps(path: String): List<String> =
-        (nodes.getValue(TaskId(path)) as Task<*, *>).invocationDependencyTasks().map { it.name }
-
     @Test
     fun `registers a build and a push per image under the env-first path`() {
         val registry = build()
@@ -65,6 +65,38 @@ class ContainerMatrixTest {
             assertTrue(registry.nodes.containsKey(TaskId("prod/containers/build/$image")), "build/$image")
             assertTrue(registry.nodes.containsKey(TaskId("prod/containers/push/$image")), "push/$image")
         }
+    }
+
+    @Test
+    fun `every build shares one capped buildkit resource`() {
+        val registry = build(maxConcurrentBuilds = 3)
+
+        for (image in listOf("dependencies", "playwright", "vivarealapi")) {
+            val task = registry.nodes.getValue(TaskId("prod/containers/build/$image")) as Task<*, *>
+            assertEquals(
+                setOf(SemaphoreHandle(CONTAINER_BUILD_RESOURCE, 3)),
+                task.semaphores,
+                "build/$image should hold the shared buildkit resource",
+            )
+        }
+    }
+
+    @Test
+    fun `the buildkit resource defaults to two concurrent builds`() {
+        val registry = build()
+
+        val task = registry.nodes.getValue(TaskId("prod/containers/build/playwright")) as Task<*, *>
+
+        assertEquals(setOf(SemaphoreHandle(CONTAINER_BUILD_RESOURCE, 2)), task.semaphores)
+    }
+
+    @Test
+    fun `pushes are not capped by the build resource`() {
+        val registry = build()
+
+        val push = registry.nodes.getValue(TaskId("prod/containers/push/playwright")) as Task<*, *>
+
+        assertTrue(push.semaphores.isEmpty(), "push should not wait on the build resource")
     }
 
     @Test
@@ -78,13 +110,23 @@ class ContainerMatrixTest {
     }
 
     @Test
-    fun `each push depends on its own build as a parametrized dependency`() {
+    fun `each push depends on its own build as a plain dependency`() {
         val registry = build()
 
         assertEquals(
-            listOf("prod/containers/build/vivarealapi"),
-            registry.pushDeps("prod/containers/push/vivarealapi"),
+            setOf("prod/containers/build/vivarealapi"),
+            registry.deps("prod/containers/push/vivarealapi"),
         )
+    }
+
+    @Test
+    fun `a push reads the default build invocation, not a duplicate parametrized one`() {
+        val registry = build()
+
+        val push = registry.nodes.getValue(TaskId("prod/containers/push/vivarealapi")) as ContainerPush
+        // A parametrized dependency would mint `push/...->build/...#1`; the push must
+        // read the single, shared build invocation so it cannot run the build twice.
+        assertEquals("prod/containers/build/vivarealapi", push.imageRef.producingInvocation!!.id)
     }
 
     @Test

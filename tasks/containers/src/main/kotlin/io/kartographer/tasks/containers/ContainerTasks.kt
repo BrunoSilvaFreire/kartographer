@@ -23,6 +23,17 @@ enum class ContainerClient(val command: String, val rootful: Boolean) {
 }
 
 /**
+ * Soft heap ceiling handed to the build client (`buildctl`).
+ *
+ * Multi-platform `nerdctl` builds pass `--output=type=image,unpack=true` so `buildkitd` writes
+ * directly into containerd's image/content store instead of streaming a multi-GB `type=oci`
+ * tarball through `buildctl`'s session `recvBuffer` (`serverHandlerTransport`) into `stdout`.
+ * This soft limit remains as a backstop for any residual client heap allocations; an
+ * operator-set `GOMEMLIMIT` still wins.
+ */
+private const val BUILD_CLIENT_MEMORY_LIMIT = "1GiB"
+
+/**
  * Builds a container image from a Containerfile/Dockerfile.
  */
 data class ContainerBuildInputs(
@@ -119,15 +130,30 @@ open class ContainerBuild(name: String) : Task<ContainerBuildInputs, ContainerBu
         }
         effectiveBuildArgs.putAll(configuredBuildArgs)
 
+        val clientEnvironment = if (context.environment["GOMEMLIMIT"] == null) {
+            mapOf("GOMEMLIMIT" to BUILD_CLIENT_MEMORY_LIMIT)
+        } else {
+            emptyMap()
+        }
+
         val commandResult = context.executeBash {
             requiresElevation = inputSet.containerClient.rootful
-            command(clientCmd)
+            clientEnvironment.forEach { (key, value) -> environment(key, value) }
+            command(elevatedCommand(inputSet.containerClient, clientEnvironment))
             if (inputSet.namespace != null && clientCmd.contains("nerdctl")) {
                 args("--namespace", inputSet.namespace!!)
             }
             args("build", "-t", fullImageName, "-f", inputSet.containerfile)
             effectiveBuildArgs.forEach { (k, v) -> args("--build-arg", "$k=$v") }
             inputSet.platforms.forEach { args("--platform", it) }
+            if (clientCmd.contains("nerdctl") && inputSet.platforms.isNotEmpty()) {
+                // nerdctl's `isImageSharable` falls back to `--output=type=oci` whenever
+                // `--platform` specifies multiple (or non-default) platforms, streaming a
+                // multi-GB OCI tarball through `buildctl`'s stdout into `nerdctl loadImage`.
+                // Passing `type=image,unpack=true` keeps the export inside buildkitd's
+                // containerd worker (`k8s.io` content + image store) with zero client tarball I/O.
+                args("--output=type=image,unpack=true")
+            }
             args(inputSet.context)
         }
         return when (commandResult) {
@@ -140,6 +166,23 @@ open class ContainerBuild(name: String) : Task<ContainerBuildInputs, ContainerBu
             }
         }
     }
+}
+
+/**
+ * The client command line, with [environment] applied to the client process itself.
+ *
+ * `sudo` resets the environment (`Defaults env_reset` is the default, and what every sudoers
+ * file here uses), so a variable set on the exec never reaches the process the client spawns —
+ * for a build, that is `buildctl`. `/usr/bin/env` sits between the two and sets it again, the
+ * same shim the llm-sudo workflow uses when it elevates karto itself. Without elevation the
+ * exec environment already applies, so the assignment is left alone.
+ */
+private fun elevatedCommand(client: ContainerClient, environment: Map<String, String>): String {
+    val assignments = environment.entries.joinToString(" ") { (key, value) -> "$key=$value" }
+    if (assignments.isEmpty() || !client.rootful || !client.command.startsWith("sudo ")) {
+        return client.command
+    }
+    return client.command.replaceFirst("sudo ", "sudo env $assignments ")
 }
 
 /**
@@ -162,9 +205,10 @@ open class ContainerPush(name: String) : Task<ContainerPushInputs, ContainerPush
     val containerClient = property<ContainerClient> { set(ContainerClient.DOCKER) }
     val namespace = property<String>()
     // Control-only: this task's own execution pushes whatever `imageRef` the
-    // build produced. The version is forwarded to the build as a parametrized
-    // dependency (see containerMatrix), so `push/<image> --version=X` tags the
-    // image X instead of the matrix-wide RELEASE_TAG.
+    // build produced. The build tags the image from the shared --version CLI flag
+    // (see containerMatrix), so `push/<image> --version=X` builds and tags the
+    // image X instead of the matrix-wide RELEASE_TAG — without minting a second,
+    // parametrized build invocation.
     val version = property<String>().withCLI("version", "Override the image version to build and push")
 
     // Elevation is decided while the plan is built, before any provider can

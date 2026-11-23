@@ -374,6 +374,41 @@ class ContainerTasksTest {
                     "--build-arg VERSION=release " +
                     "--build-arg GIT_COMMIT=0123456789abcdef0123456789abcdef01234567 " +
                     "--build-arg BUILD_DATE=2026-07-29T17:00:00Z " +
+                    "--platform linux/amd64 --platform linux/arm64 " +
+                    "--output=type=image,unpack=true .",
+            ),
+            capturedCommands,
+        )
+    }
+
+    @Test
+    fun dockerMultiPlatformBuildOmitsNerdctlDaemonExporterFlag() = runBlocking {
+        val capturedCommands = mutableListOf<String>()
+        val task = ContainerBuild("build-docker-multiarch").apply {
+            imageName.set("registry.example/image")
+            containerfile.set("Dockerfile")
+            version.set("release")
+            platforms.set(listOf("linux/amd64", "linux/arm64"))
+            containerClient.set(ContainerClient.DOCKER)
+        }
+        val context = ExecutionContext(
+            projectDir = Paths.get("").toAbsolutePath(),
+            environment = mapOf(
+                "GIT_COMMIT" to "0123456789abcdef0123456789abcdef01234567",
+                "BUILD_DATE" to "2026-07-29T17:00:00Z",
+            ),
+            worker = Worker(WorkerId("test-worker")),
+            executionEnvironment = recordingEnvironment(capturedCommands),
+        )
+
+        task.execute(context)
+
+        assertEquals(
+            listOf(
+                "docker build -t registry.example/image:release -f Dockerfile " +
+                    "--build-arg VERSION=release " +
+                    "--build-arg GIT_COMMIT=0123456789abcdef0123456789abcdef01234567 " +
+                    "--build-arg BUILD_DATE=2026-07-29T17:00:00Z " +
                     "--platform linux/amd64 --platform linux/arm64 .",
             ),
             capturedCommands,
@@ -404,6 +439,109 @@ class ContainerTasksTest {
             assertNotEquals(before, after)
         } finally {
             repo.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rootfulBuildReappliesTheClientHeapLimitPastSudo() = runBlocking {
+        val captured = mutableListOf<String>()
+        val task = ContainerBuild("build-rootful").apply {
+            imageName.set("registry.example/image")
+            containerfile.set("Dockerfile")
+            context.set("sources/vivarealapi")
+            containerClient.set(ContainerClient.NERDCTL_ROOTFUL)
+            namespace.set("k8s.io")
+        }
+        val context = ExecutionContext(
+            projectDir = Paths.get("").toAbsolutePath(),
+            environment = mapOf("GIT_COMMIT" to "0123456789abcdef0123456789abcdef01234567"),
+            worker = Worker(WorkerId("test-worker")),
+            executionEnvironment = recordingEnvironment(captured),
+        )
+
+        task.execute(context)
+
+        // `sudo` resets the environment, so the limit has to be re-applied by `env` after
+        // elevation or buildctl never sees it.
+        val command = captured.single()
+        assertTrue(
+            command.startsWith(
+                "sudo env GOMEMLIMIT=1GiB nerdctl --namespace k8s.io build " +
+                    "-t registry.example/image -f Dockerfile",
+            ),
+            command,
+        )
+        assertTrue(command.endsWith(" sources/vivarealapi"), command)
+    }
+
+    @Test
+    fun anOperatorSetHeapLimitIsLeftAlone() = runBlocking {
+        val captured = mutableListOf<String>()
+        val task = ContainerBuild("build-operator-limit").apply {
+            imageName.set("registry.example/image")
+            containerfile.set("Dockerfile")
+            containerClient.set(ContainerClient.NERDCTL_ROOTFUL)
+            namespace.set("k8s.io")
+        }
+        val context = ExecutionContext(
+            projectDir = Paths.get("").toAbsolutePath(),
+            environment = mapOf(
+                "GIT_COMMIT" to "0123456789abcdef0123456789abcdef01234567",
+                "GOMEMLIMIT" to "4GiB",
+            ),
+            worker = Worker(WorkerId("test-worker")),
+            executionEnvironment = recordingEnvironment(captured),
+        )
+
+        task.execute(context)
+
+        assertTrue(captured.single().startsWith("sudo nerdctl --namespace k8s.io build"))
+    }
+
+    @Test
+    fun aRootlessBuildTakesTheLimitFromTheExecEnvironment() = runBlocking {
+        val captured = mutableListOf<String>()
+        val seen = mutableMapOf<String, String>()
+        val task = ContainerBuild("build-rootless").apply {
+            imageName.set("registry.example/image")
+            containerfile.set("Dockerfile")
+            containerClient.set(ContainerClient.NERDCTL)
+            namespace.set("k8s.io")
+        }
+        val context = ExecutionContext(
+            projectDir = Paths.get("").toAbsolutePath(),
+            environment = mapOf("GIT_COMMIT" to "0123456789abcdef0123456789abcdef01234567"),
+            worker = Worker(WorkerId("test-worker")),
+            executionEnvironment = object : ExecutionEnvironment {
+                override suspend fun execute(
+                    command: String,
+                    workingDir: String,
+                    environment: Map<String, String>,
+                    requiresElevation: Boolean,
+                ): Int {
+                    captured.add(command)
+                    seen.putAll(environment)
+                    return 0
+                }
+            },
+        )
+
+        task.execute(context)
+
+        // No sudo in the way, so no `env` shim: the limit rides the exec environment.
+        assertTrue(captured.single().startsWith("nerdctl --namespace k8s.io build"))
+        assertEquals("1GiB", seen["GOMEMLIMIT"])
+    }
+
+    private fun recordingEnvironment(captured: MutableList<String>) = object : ExecutionEnvironment {
+        override suspend fun execute(
+            command: String,
+            workingDir: String,
+            environment: Map<String, String>,
+            requiresElevation: Boolean,
+        ): Int {
+            captured.add(command)
+            return 0
         }
     }
 
