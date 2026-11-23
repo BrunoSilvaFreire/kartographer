@@ -163,6 +163,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # Only the installer artifacts. build-push-action also uploads an internal
+          # `<hash>.dockerbuild` record artifact, which this job must not try to download.
+          pattern: dist-*
           merge-multiple: true
 
       - name: Create or update the GitHub release
