@@ -1,5 +1,6 @@
 package io.kartographer.core.plugins
 
+import io.kartographer.core.gradle.GradleDaemonPolicy
 import io.kartographer.core.model.Task
 import org.slf4j.LoggerFactory
 import java.io.Closeable
@@ -271,30 +272,46 @@ object PluginLoader {
             ?.firstOrNull { it.canExecute() }
     }
 
-    fun compileLocalPlugin(localPluginDir: File, gradlewFile: File): Boolean {
-        val initScript = createPluginResolutionInitScript() ?: run {
-            System.err.println("Unable to locate the running Kartographer plugin artifacts")
-            return false
-        }
+    fun compileLocalPlugin(
+        localPluginDir: File,
+        gradlewFile: File,
+        daemonPolicy: GradleDaemonPolicy? = null
+    ): Boolean = compileLocalPlugin(localPluginDir, gradlewFile) {
+        daemonPolicy ?: GradleDaemonPolicy.parse(System.getenv(GradleDaemonPolicy.ENV))
+    }
+
+    internal fun compileLocalPlugin(
+        localPluginDir: File,
+        gradlewFile: File,
+        resolvePolicy: () -> GradleDaemonPolicy
+    ): Boolean {
+        var initScript: File? = null
         try {
+            val policy = resolvePolicy()
+            val script = createPluginResolutionInitScript() ?: run {
+                System.err.println("Unable to locate the running Kartographer plugin artifacts")
+                return false
+            }
+            initScript = script
             val pb = ProcessBuilder(
                 gradlewFile.absolutePath,
+                *policy.args().toTypedArray(),
                 "-p", localPluginDir.absolutePath,
-                "--init-script", initScript.absolutePath,
+                "--init-script", script.absolutePath,
                 "jar"
             )
             pb.redirectErrorStream(true)
             val process = pb.start()
             val output = process.inputStream.bufferedReader().readText()
             val exitCode = process.waitFor()
-            initScript.delete()
+            script.delete()
             if (exitCode != 0) {
                 System.err.println("Failed to compile local plugin inside $localPluginDir:\n$output")
                 return false
             }
             return true
         } catch (e: Exception) {
-            initScript.delete()
+            initScript?.delete()
             System.err.println("Exception compiling local plugin: ${e.localizedMessage}")
             e.printStackTrace()
             return false

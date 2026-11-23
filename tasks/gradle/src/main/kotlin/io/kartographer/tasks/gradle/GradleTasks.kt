@@ -1,5 +1,6 @@
 package io.kartographer.tasks.gradle
 
+import io.kartographer.core.gradle.GradleDaemonPolicy
 import io.kartographer.core.model.ExecutionContext
 import io.kartographer.core.model.ExecutionResult
 import io.kartographer.core.model.InputSet
@@ -21,6 +22,7 @@ open class GradleTask(name: String) : Task<GradleInputs, NoOutputs>(name) {
     var projectDir: String? = null
     var useWrapper: Boolean = true
     val extraArgs = mutableListOf<String>()
+    var gradleDaemon: GradleDaemonPolicy? = null
 
     override suspend fun buildInputs(context: ExecutionContext) = GradleInputs(
         tasks.toList(), buildFile, projectDir, useWrapper, extraArgs.toList()
@@ -36,6 +38,12 @@ open class GradleTask(name: String) : Task<GradleInputs, NoOutputs>(name) {
 
         val gradleBin = if (inputSet.useWrapper) "./gradlew" else "gradle"
         val args = mutableListOf<String>()
+        val policy = try {
+            gradleDaemon ?: GradleDaemonPolicy.parse(context.environment[GradleDaemonPolicy.ENV])
+        } catch (e: IllegalArgumentException) {
+            return failure(e)
+        }
+        args.addAll(policy.args())
         inputSet.buildFile?.let { args.add("-b"); args.add(it) }
         inputSet.projectDir?.let { args.add("-p"); args.add(it) }
         args.addAll(inputSet.extraArgs)
