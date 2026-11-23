@@ -76,7 +76,8 @@ without your diff, note it as pre-existing rather than "fixing" it out of scope.
 ## CI shape
 
 ``.github/workflows/ci.yml` builds and assembles the dist on both OSes, installs `rpm` on Linux for
-`:dist:packageRpm`, runs `build coverage` on Linux, verifies the native installer exists,
+`:dist:packageRpm`, builds and unit-tests on Linux, runs the Gherkin suite in its own step and
+check run, enforces the coverage gate, verifies the native installer exists,
 smoke-tests the bundle (launch + `tasks` against a throwaway `karto.kts`), builds and runs the
 container image, uploads the coverage report, then stops the daemon. `release.yml` is separate —
 see the release/packaging skill.

@@ -13,6 +13,11 @@ permissions:
   checks: write
   pull-requests: write
 
+# A superseded push should not leave an older commit's run holding the queue.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: build (${{ matrix.os }})
@@ -40,17 +45,25 @@ jobs:
         shell: bash
         run: sudo apt-get update && sudo apt-get install -y rpm
 
-      # Linux runs everything: unit tests, the Gherkin suite, the merged coverage report and the
-      # per-module 80% gate, plus the native installers. `coverage` owns the test run; adding
-      # `build` as well would only repeat tasks Gradle already deduplicates, but build also
-      # assembles the jars the distribution rides on.
-      - name: Build, test and enforce coverage (Linux)
+      # Linux runs everything. The Gherkin suite gets its own step and check run so it is
+      # visible in the PR and can never be hidden inside a combined `build` invocation.
+      - name: Build, unit tests and installers (Linux)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          ./gradlew build coverage \
+          ./gradlew build -x :integration-tests:test \
             :dist:distZip :dist:distTar :dist:packageDeb :dist:packageRpm \
             --console=plain
+
+      - name: Gherkin end-to-end suite (Linux)
+        if: always() && runner.os != 'Windows'
+        shell: bash
+        run: ./gradlew :integration-tests:test --console=plain
+
+      - name: Enforce coverage gate (Linux)
+        if: always() && runner.os != 'Windows'
+        shell: bash
+        run: ./gradlew coverage --console=plain
 
       # Windows keeps the unit tests and the MSI. The daemon and Gherkin suites drive POSIX
       # shells and signals, so they stay on Linux; the bundle smoke test below still proves the
@@ -74,6 +87,19 @@ jobs:
           include_passed: false
           require_tests: false
           # The build step already fails the job; this step's job is to annotate, not gate.
+          fail_on_failure: false
+
+      - name: Publish Gherkin report
+        if: always() && runner.os != 'Windows'
+        uses: mikepenz/action-junit-report@v4
+        with:
+          # A dedicated check run makes the e2e signal explicit; `require_tests` fails the
+          # check if the suite produced no results at all.
+          report_paths: "integration-tests/build/test-results/test/*.xml"
+          check_name: "Gherkin scenarios (Linux)"
+          detailed_summary: true
+          include_passed: false
+          require_tests: true
           fail_on_failure: false
 
       - name: Verify the native installer was produced
