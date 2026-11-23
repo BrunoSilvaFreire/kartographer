@@ -24,14 +24,22 @@ meaning of the units under test (scheduler, providers, plugins) is in `kartograp
 ## Commands
 
 ```bash
-./gradlew build                       # everything (compile + unit tests)
+./gradlew build                       # compile + unit tests
+./gradlew test                        # unit tests, every module
 ./gradlew :core:test                  # one module
 ./gradlew :core:test --tests "io.kartographer.LocalProcessExecutorTest"
 ./gradlew :integration-tests:test     # Cucumber suite
-./gradlew :integration-tests:jacocoTestReport   # coverage HTML
+./gradlew :core:unitCoverageReport    # fast per-module coverage (unit only)
+./gradlew coverage                    # unit + e2e + merged report + 80% gate
 # Kartographer's own pipeline:
-karto run gherkin    # or  karto run test   /   karto run coverage
+karto run test / karto run gherkin / karto run verify / karto run coverage
 ```
+
+Coverage is enforced **per module** by `coverageVerify`: line coverage at or above 80% of the
+module's hand-written main classes, measured over the union of its unit tests and the Gherkin
+suite. Generated protobuf/gRPC classes are excluded. Reports land in
+`build/reports/jacoco/coverageReport` (merged) and `<module>/build/reports/jacoco/unitCoverageReport`
+(unit only). `coverage` is the same command CI runs on Linux.
 
 ## Confirm the baseline before blaming your change
 
@@ -49,9 +57,10 @@ without your diff, note it as pre-existing rather than "fixing" it out of scope.
 
 ## Windows portability (a repeated source of CI-only failures)
 
-- CI runs `ubuntu-latest` **and** `windows-latest`. On Windows it builds/compiles plus a bundle
-  smoke test and **skips `:daemon:test -x :integration-tests:test`** because those drive POSIX
-  shells and signals.
+- CI runs `ubuntu-latest` **and** `windows-latest`. Linux runs unit tests, the Gherkin suite, the
+  coverage gate, the native installers and a container-image smoke test. Windows runs unit tests
+  plus the MSI and bundle smoke test, and **skips `:daemon:test -x :integration-tests:test`**
+  because those drive POSIX shells and signals.
 - POSIX-bound unit tests use `assumeFalse(os contains "win")` (see `TaskLogObserverTest`).
 - **Assert command pieces, not quoted strings.** A `BashSpec` that joins args will single-quote
   anything containing spaces; POSIX and Windows quoting differ. Tests were rewritten to assert the
@@ -66,10 +75,11 @@ without your diff, note it as pre-existing rather than "fixing" it out of scope.
 
 ## CI shape
 
-`.github/workflows/ci.yml` builds and assembles the dist on both OSes, installs `rpm` on Linux for
-`:dist:packageRpm`, verifies the native installer exists, smoke-tests the bundle (launch + `tasks`
-against a throwaway `karto.kts`), then stops the daemon. `release.yml` is separate — see the
-release/packaging skill.
+``.github/workflows/ci.yml` builds and assembles the dist on both OSes, installs `rpm` on Linux for
+`:dist:packageRpm`, runs `build coverage` on Linux, verifies the native installer exists,
+smoke-tests the bundle (launch + `tasks` against a throwaway `karto.kts`), builds and runs the
+container image, uploads the coverage report, then stops the daemon. `release.yml` is separate —
+see the release/packaging skill.
 
 When you change CI, keep the Windows path compiling and the Linux path exercising the full suite;
 do not silently drop a job. A merge to `master` is expected to be green on both.

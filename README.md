@@ -84,6 +84,35 @@ Build the image locally from the staged bundle:
 `./bootstrap.sh` remains the developer path: it builds `installDist` and symlinks `kartographer`
 and `kartographer-daemon` into `~/.local/bin`.
 
+## Testing and coverage
+
+Local entry points, from the repository root:
+
+```bash
+./gradlew test                        # unit tests, every module
+./gradlew :integration-tests:test     # Gherkin end-to-end suite
+./gradlew :core:unitCoverageReport    # fast per-module coverage (unit only)
+./gradlew coverage                    # unit + e2e + merged report + 80% gate
+```
+
+The same targets are available through Kartographer itself:
+
+```bash
+karto run test        # unit tests
+karto run gherkin     # Gherkin suite
+karto run verify      # unit + Gherkin, no coverage gate
+karto run coverage    # everything CI enforces
+```
+
+Coverage is enforced **per module**: line coverage must stay at or above 80% of each module's
+hand-written main classes, measured across its unit tests and the Gherkin suite. Generated protobuf
+classes are excluded. The merged HTML report is written to
+`build/reports/jacoco/coverageReport/html/index.html`; each module also has its own report under
+`<module>/build/reports/jacoco/`.
+
+CI runs unit tests on Linux and Windows, and the Gherkin suite, coverage gate, native installers
+and container-image smoke test on Linux.
+
 ## Memory
 
 The daemon defaults to a 1 GiB heap and 384 MiB metaspace; the CLI defaults to a 256 MiB heap and

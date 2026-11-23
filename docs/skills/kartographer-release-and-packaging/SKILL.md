@@ -20,6 +20,7 @@ single `lib/` is smaller than two installs and keeps `kartographer` able to find
 | `kartographer_<version>_amd64.deb` | `:dist:packageDeb` | self-contained (jpackage trims a runtime) |
 | `kartographer-<version>-1.x86_64.rpm` | `:dist:packageRpm` | needs `rpmbuild` (`rpm` on Debian CI) |
 | `kartographer-<version>.msi` | `:dist:packageMsi` | needs WiX on Windows |
+| `ghcr.io/<owner>/kartographer:<version>` + `latest` | `:dist:containerBuild` | CLI + daemon runtime image, non-root |
 
 ## Versioning
 
@@ -50,10 +51,18 @@ A real failure: unpinned JNA produced `NoClassDefFoundError: com/sun/jna/Platfor
 - Triggers: push of a `v*` tag, or manual `workflow_dispatch`.
 - **`workflow_dispatch` must be dispatched against an existing `v*` tag ref**, not a branch —
   the workflow uses `github.ref_name` and a "Require a tag ref" guard fails a branch dispatch.
-- Jobs: `linux` (zip/tar.gz/deb/rpm), `windows` (msi), then `release` downloads both and runs
+- Jobs: `linux` (zip/tar.gz/deb/rpm), `windows` (msi), `container` (stages the bundle and pushes
+  the GHCR image), then `release` downloads the installer artifacts and runs
   `gh release create ... --generate-notes` or `gh release upload ... --clobber`. The clobber path
   makes a re-dispatch idempotent.
-- `permissions: contents: write`; **no repository secrets** — it uses `github.token`.
+- `permissions: contents: write`; the `container` job adds `packages: write`. **No repository
+  secrets** — every job uses `github.token`. GHCR needs a lowercase image name, so the workflow
+  lowercases `GITHUB_REPOSITORY`.
+- The container image contains both launchers (`bin/kartographer`, `bin/kartographer-daemon`) and
+  the shared `lib/`. Build it locally with `./gradlew :dist:stageBundle :dist:containerBuild`; the
+  Dockerfile is `dist/docker/Dockerfile` and its build context is `dist/build/bundle`.
+- The first push creates the GHCR package. Make it public in the package settings if anonymous
+  `docker pull` should work; otherwise consumers must `docker login ghcr.io`.
 - `release` checks out the repo because `--generate-notes` shells out to git.
 - Download artifacts to a directory **outside** the `dist` project dir before uploading.
 
@@ -72,5 +81,7 @@ No public tag is cut until the sandbox run is green.
 - Adding a shared dependency without a `resolutionStrategy.force` pin silently breaks one launcher.
 - Shipping the bundle without nesting it under a top-level `kartographer-<version>/` breaks
   unzip/install expectations.
-- The install docs and README must move with a packaging change; Fedora/RHEL install + RPM were
-  added alongside the workflow, and the README records the exact `dnf install`/`apt install` lines.
+- The install docs and README must move with a packaging change; the README records the exact
+  `dnf install`/`apt install`, archive, MSI and GHCR commands.
+- The container build context is the **staged bundle**, not the repository root. Running
+  `docker build .` from the root copies the whole checkout and fails to find `bin/`/`lib/`.
