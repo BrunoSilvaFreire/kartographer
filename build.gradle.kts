@@ -15,6 +15,16 @@ plugins {
     jacoco
 }
 
+// The root project owns the merged coverage report (and therefore JaCoCo's Ant task), so it
+// needs its own repository declaration and the same tool version the modules use.
+repositories {
+    mavenCentral()
+}
+
+jacoco {
+    toolVersion = "0.8.12"
+}
+
 // Every module's unit-test run and the Gherkin suite write a `test.exec` under their own build
 // directory. A module's coverage is measured against the union of both: the Gherkin scenarios
 // exercise core, daemon, cli and task modules end to end, so ignoring them would understate it.
