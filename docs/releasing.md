@@ -21,9 +21,12 @@ A release run produces, via `.github/workflows/release.yml`:
 | `kartographer_<version>_amd64.deb` | linux | `:dist:packageDeb` |
 | `kartographer-<version>-1.x86_64.rpm` | linux | `:dist:packageRpm` |
 | `kartographer-<version>.msi` | windows | `:dist:packageMsi` |
+| `ghcr.io/<owner>/kartographer:<version>` (+ `latest`) | container | `:dist:stageBundle` + `dist/docker/Dockerfile` |
 
 The `.deb`, `.rpm` and `.msi` are self-contained (jpackage bundles a trimmed Java runtime). The
-`.zip`/`.tar.gz` archives require Java 21 on the target machine. See the README
+`.zip`/`.tar.gz` archives require Java 21 on the target machine. The container image is a runtime
+image with the CLI and daemon; the installers stay separate GitHub Release assets so each download
+remains independently verifiable. See the README
 [Installation](../README.md#installation) section for end-user install commands.
 
 ## Release procedure
@@ -47,13 +50,19 @@ The version is taken from the tag, so the tag **is** the version. For a tag `vX.
 3. Pushing the `v*` tag triggers `release.yml`:
    - the `linux` job builds the zip, tar.gz and deb on `ubuntu-latest`;
    - the `windows` job builds the msi on `windows-latest`;
+   - the `container` job stages the bundle and pushes
+     `ghcr.io/<owner>/kartographer:<version>` and `:latest`;
    - the `release` job downloads both artifact sets and runs
      `gh release create vX.Y.Z artifacts/* --generate-notes` against the tag.
-4. Confirm the GitHub Release exists with all four assets attached. `gh release view vX.Y.Z`
+4. Confirm the GitHub Release exists with all four installer assets attached. `gh release view vX.Y.Z`
    lists them.
+5. Confirm the image is pullable: `docker pull ghcr.io/<owner>/kartographer:X.Y.Z` and
+   `docker run --rm ghcr.io/<owner>/kartographer:X.Y.Z --help`.
 
 No repository secrets are required. The workflow uses the default `github.token` with
-`permissions: contents: write`.
+`permissions: contents: write` for the release and `packages: write` for the container job. The
+first pushed image creates the GHCR package; make it public in the package settings if anonymous
+pulls should work.
 
 ## Manual release (`workflow_dispatch`)
 

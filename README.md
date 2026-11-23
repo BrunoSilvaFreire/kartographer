@@ -50,6 +50,27 @@ Every archive contains both launchers in `bin/`: `kartographer` (CLI) and
 `kartographer-daemon` (the long-lived process the CLI starts on demand). Keep them in the same
 `bin/` directory, next to `lib/`.
 
+### Container image (GitHub Container Registry)
+
+Each release also publishes a runtime image containing both launchers:
+
+```bash
+docker run --rm ghcr.io/brunosilvafreire/kartographer:latest --help
+docker run --rm -v "$PWD:/workspace" ghcr.io/brunosilvafreire/kartographer:latest tasks
+```
+
+The image starts as the non-root `kartographer` user, with `/workspace` as the working directory
+and the daemon socket under `/tmp/kartographer`. Mount your project over `/workspace`; mount
+`XDG_RUNTIME_DIR` or set `KARTOGRAPHER_DAEMON_SOCKET` if you need the socket elsewhere. Pulls are
+anonymous while the GHCR package is public; otherwise run `docker login ghcr.io` first.
+
+Build the image locally from the staged bundle:
+
+```bash
+./gradlew :dist:stageBundle
+./gradlew :dist:containerBuild          # tags ghcr.io/brunosilvafreire/kartographer:<version>
+```
+
 ### From source
 
 ```bash

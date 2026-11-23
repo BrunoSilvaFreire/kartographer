@@ -245,3 +245,24 @@ val packageMsi = tasks.register<Exec>("packageMsi") {
         "--dest", dest.absolutePath,
     )
 }
+
+// -------------------------------------------------------------------------------------------
+// Container image
+// -------------------------------------------------------------------------------------------
+
+val containerImageName = providers.gradleProperty("containerImage")
+    .getOrElse("ghcr.io/brunosilvafreire/kartographer")
+
+val containerBuild = tasks.register<Exec>("containerBuild") {
+    group = "distribution"
+    description = "Build the CLI+daemon container image from the staged bundle (needs Docker)."
+    dependsOn(stageBundle)
+    val image = containerImageName
+    val tag = providers.gradleProperty("containerTag").getOrElse(project.version.toString())
+    commandLine(
+        "docker", "build",
+        "-f", layout.projectDirectory.file("docker/Dockerfile").asFile.absolutePath,
+        "-t", "$image:$tag",
+        bundleDir.get().asFile.absolutePath,
+    )
+}
