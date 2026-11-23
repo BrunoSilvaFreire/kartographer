@@ -4,29 +4,29 @@ Kartographer is a topology-aware Directed Acyclic Graph (DAG) task orchestrator.
 
 ## Why Kartographer?
 
-Most task runners are very good at "run these commands, in this order". Kartographer is for the
-point where a pipeline stops being a list of commands: a graph of typed tasks spread across
-languages, toolchains and machines, where incremental correctness, bounded parallelism and
-observability start to matter.
+Most task runners are good at "run these commands, in this order". Kartographer is for when the
+pipeline becomes a graph of typed tasks across languages, toolchains and machines.
 
-| | **Kartographer** | **Makefile** | **Taskfile** | **Python / Bash scripts** |
-|---|---|---|---|---|
-| **Dependency model** | DAG of named tasks and groups; depend on a task, a specific output, or only its completion. Cycles are rejected before execution. | File-target graph, with phony targets for everything else. | YAML tasks with `deps`; a DAG of task names, no output-level wiring. | Hand-rolled ordering, usually sequential. |
-| **Configuration** | Typed Kotlin DSL: `Task<I, O>`, `InputSet`/`OutputSet`, properties, providers and validation, checked when the pipeline loads. | Strings, variables and shell fragments. | YAML with templating; values stay strings until the task runs. | Full language power, but no shared model between scripts. |
-| **Incremental runs** | Per-invocation state over content-hashed inputs and outputs; changing a property reruns exactly the affected subtree. | Timestamp comparison between file prerequisites and targets. | `sources`/`generates` with timestamp or checksum method, plus `status`. | Manual, if it exists at all. |
-| **Parallelism** | Scheduler runs independent branches at once, with semaphores and per-task caps (for example, a fixed number of container builds) and long-lived service tasks. | `-j`, with no semantic limit beyond job count. | `deps` can run in parallel; no built-in resource limits. | `asyncio`/`xargs`/background jobs, orchestrated by hand. |
-| **Polyglot task library** | First-class tasks for Gradle, Go, npm, Python, Proto, Flutter/Dart, containers, Kubernetes, Pulumi, Ansible, apt, GitHub and GCP. | Shell out to every tool. | Shell out to every tool. | Import or shell out, one bespoke wrapper per tool. |
-| **Placement** | Topology requirements (`localOnly`, capabilities, labels, regions) matched against workers, including remote workers over gRPC. | Local machine only. | Local machine only. | Local machine only, unless you build the transport. |
-| **Observability** | Hierarchical live progress, task logs, and `karto ps` history with per-task outputs and progress snapshots. | Interleaved stdout; failures are often a truncated shell log. | Good task-level output, no run history. | Whatever logging each script invents. |
-| **Extensibility** | Plugin API: publish custom `Task` types in Kotlin/Java, or add a local plugin project that Kartographer compiles and reloads. | Include files and shell functions. | Include files and shell commands. | Python modules or sourced shell. |
-| **Setup cost** | JDK 21. The typed pipeline is the price of admission. | Already installed almost everywhere. | One binary and a YAML file. | Already installed almost everywhere. |
-| **Best fit** | Large, heterogeneous graphs that must be correct, parallel and visible. | File-to-file builds in one language, on one machine. | A tidy list of commands with a little dependency structure. | Glue scripts and one-off automation. |
+| Capability | Kartographer | Makefile | Taskfile | Python / Bash |
+|---|:---:|:---:|:---:|:---:|
+| Typed, validated pipeline config | ✅ | ❌ | ❌ | ❌ |
+| DAG dependency graph | ✅ | ⚠️ | ✅ | ❌ |
+| Content-based incremental builds | ✅ | ⚠️ | ✅ | ❌ |
+| Parallel task execution | ✅ | ✅ | ✅ | ⚠️ |
+| Resource limits and semaphores | ✅ | ❌ | ❌ | ❌ |
+| Built-in language and tool tasks | ✅ | ❌ | ❌ | ❌ |
+| Remote and topology-aware placement | ✅ | ❌ | ❌ | ❌ |
+| Live progress and run history | ✅ | ❌ | ⚠️ | ❌ |
+| Plugin extensibility | ✅ | ⚠️ | ⚠️ | ✅ |
+| Windows, Linux and macOS | ✅ | ⚠️ | ✅ | ✅ |
 
-**Choose Kartographer when** your pipeline crosses toolchains, needs real incremental behaviour,
+✅ first-class · ⚠️ possible with workarounds · ❌ not supported
+
+**Choose Kartographer when** the pipeline crosses toolchains, needs real incremental behaviour,
 must cap expensive resources, or should run the same graph locally and on remote workers.
-**Stay with Make or Taskfile when** the pipeline is a short list of shell commands over files:
-they are smaller, ubiquitous, and perfectly adequate. Kartographer earns its JVM when the graph,
-not the command, is the hard part.
+**Stay with Make or Taskfile when** it is a short list of shell commands over files: they are
+smaller, ubiquitous and perfectly adequate. Kartographer earns its JVM when the graph, not the
+command, is the hard part.
 
 ## Installation
 
