@@ -55,7 +55,7 @@ class SkillsCommandTest {
     }
 
     /** Same tree, but inside a jar — what an installed release actually ships. */
-    private fun jarLoader(skills: Map<String, String>): ClassLoader {
+    private fun jarLoader(skills: Map<String, String>): URLClassLoader {
         val jar = tempDir.resolve("skills-${resourceCounter++}.jar")
         JarOutputStream(Files.newOutputStream(jar)).use { out ->
             fun entry(name: String, content: String) {
@@ -219,10 +219,13 @@ class SkillsCommandTest {
     fun `install works from a jar, not just a checkout`() {
         val target = tempDir.resolve("target")
 
-        val actions = installerFor(jarLoader(twoSkills)).install(target)
+        // Close the loader: on Windows an open jar handle makes JUnit's @TempDir cleanup fail.
+        jarLoader(twoSkills).use { loader ->
+            val actions = installerFor(loader).install(target)
 
-        assertEquals(2, actions.size)
-        assertEquals(twoSkills["beta"], Files.readString(target.resolve("beta/SKILL.md")))
+            assertEquals(2, actions.size)
+            assertEquals(twoSkills["beta"], Files.readString(target.resolve("beta/SKILL.md")))
+        }
     }
 
     // ---------------------------------------------------------------------------------------
