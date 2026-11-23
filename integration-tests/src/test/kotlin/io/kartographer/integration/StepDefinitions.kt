@@ -36,6 +36,30 @@ class StepDefinitions {
         }
     }
 
+    /**
+     * A throwaway directory that looks like a Gradle checkout. `GradleTask` verifies that the
+     * wrapper exists before executing (these scenarios mock the execution environment rather
+     * than setting `dryRun`), so the command-generation fixtures need a real `gradlew` on disk.
+     */
+    private fun gradleProjectDir(): Path {
+        val dir = projectDir ?: Files.createTempDirectory("kartographer-cucumber-gradle")
+        val wrapper = dir.resolve("gradlew")
+        if (!Files.exists(wrapper)) {
+            Files.writeString(wrapper, "#!/bin/sh\nexit 0\n")
+            runCatching {
+                Files.setPosixFilePermissions(
+                    wrapper,
+                    setOf(
+                        java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                        java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                        java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE,
+                    ),
+                )
+            }
+        }
+        return dir
+    }
+
     // Mock Tasks for execution simulations
     inner class TestDefaultTask(
         name: String,
@@ -399,7 +423,7 @@ class StepDefinitions {
     fun when_dry_run_gradle(name: String) = runBlocking {
         val task = tasks[name] as GradleTask
         val context = ExecutionContext(
-            projectDir = projectDir ?: Files.createTempDirectory("kartographer-cucumber-dry"),
+            projectDir = gradleProjectDir(),
             worker = Worker(WorkerId("test-worker")),
             executionEnvironment = mockExecutionEnv
         )
@@ -511,7 +535,7 @@ class StepDefinitions {
     fun when_dry_run_gradle_fail(name: String) = runBlocking {
         val task = tasks[name] as GradleTask
         val context = ExecutionContext(
-            projectDir = projectDir ?: Files.createTempDirectory("kartographer-cucumber-dry"),
+            projectDir = gradleProjectDir(),
             worker = Worker(WorkerId("test-worker")),
             executionEnvironment = mockExecutionEnv
         )
@@ -554,7 +578,7 @@ class StepDefinitions {
     fun when_dry_run_gradle_with_environment(name: String) = runBlocking {
         val task = tasks[name] as GradleTask
         val context = ExecutionContext(
-            projectDir = projectDir ?: Files.createTempDirectory("kartographer-cucumber-dry"),
+            projectDir = gradleProjectDir(),
             environment = System.getenv() + environmentOverrides,
             worker = Worker(WorkerId("test-worker")),
             executionEnvironment = mockExecutionEnv

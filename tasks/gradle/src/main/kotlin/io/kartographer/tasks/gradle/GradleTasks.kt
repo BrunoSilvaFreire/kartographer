@@ -47,17 +47,21 @@ open class GradleTask(name: String) : Task<GradleInputs, NoOutputs>(name) {
         }
 
         val gradleBin = if (inputSet.useWrapper) "./gradlew" else "gradle"
-        // A dry run only reports the command line, so it must not require the toolchain to exist.
-        if (inputSet.useWrapper && !context.dryRun) {
-            wrapperProblem(context.projectDir)?.let { return failure(it) }
-        }
 
+        // Configuration errors are reported before probing the filesystem: an invalid
+        // KARTOGRAPHER_GRADLE_DAEMON should fail the same way whether or not a wrapper exists.
         val args = mutableListOf<String>()
         val policy = try {
             gradleDaemon ?: GradleDaemonPolicy.parse(context.environment[GradleDaemonPolicy.ENV])
         } catch (e: IllegalArgumentException) {
             return failure(e)
         }
+
+        // A dry run only reports the command line, so it must not require the toolchain to exist.
+        if (inputSet.useWrapper && !context.dryRun) {
+            wrapperProblem(context.projectDir)?.let { return failure(it) }
+        }
+
         args.addAll(policy.args())
         inputSet.buildFile?.let { args.add("-b"); args.add(it) }
         inputSet.projectDir?.let { args.add("-p"); args.add(it) }
