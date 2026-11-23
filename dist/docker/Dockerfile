@@ -14,7 +14,8 @@ FROM eclipse-temurin:21-jre-jammy
 LABEL org.opencontainers.image.title="Kartographer" \
       org.opencontainers.image.description="Scriptable build pipelines for polyglot repositories" \
       org.opencontainers.image.source="https://github.com/BrunoSilvaFreire/kartographer" \
-      org.opencontainers.image.documentation="https://github.com/BrunoSilvaFreire/kartographer/blob/master/README.md"
+      org.opencontainers.image.documentation="https://github.com/BrunoSilvaFreire/kartographer/blob/master/README.md" \
+      org.opencontainers.image.licenses="MIT"
 
 # A fixed non-root identity. The daemon runs arbitrary task code, so the container must never
 # default to root.
@@ -26,6 +27,7 @@ RUN groupadd --system --gid 1001 kartographer \
 
 COPY --chown=kartographer:kartographer bin /opt/kartographer/bin
 COPY --chown=kartographer:kartographer lib /opt/kartographer/lib
+COPY --chown=kartographer:kartographer LICENSE /opt/kartographer/LICENSE
 
 # Both launchers live in bin/; the CLI resolves the daemon launcher next to itself. The daemon
 # socket has to be somewhere the non-root user can create and bind it.

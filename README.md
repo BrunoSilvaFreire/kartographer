@@ -1,5 +1,7 @@
 # Kartographer
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Kartographer is a topology-aware Directed Acyclic Graph (DAG) task orchestrator. It allows you to define pipelines using a clean, type-safe Kotlin DSL, validate dependencies, and execute tasks locally while targeting specific hardware, operating system, or environment requirements.
 
 ## Why Kartographer?
@@ -358,3 +360,9 @@ journalctl --user -t karto KARTO_RUN_ID=<id> -o verbose
 6. **Content-Addressed Caching**: Implement input/output hashing for task caching and reproducible build execution.
 7. **Artifact Storage**: Store and share intermediate outputs between tasks and workers.
 8. **Kubernetes Integration**: Provision worker pods dynamically inside Kubernetes clusters.
+
+---
+
+## License
+
+Kartographer is released under the [MIT License](LICENSE).

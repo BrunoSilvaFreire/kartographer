@@ -78,6 +78,8 @@ val stageBundle = tasks.register<Sync>("stageBundle") {
     into(bundleDir)
     from(bundleRuntime) { into("lib") }
     from(startScriptsDir) { into("bin") }
+    // The archives and the container image ship the license next to the launchers.
+    from(rootProject.file("LICENSE"))
 }
 
 val distZip = tasks.register<Zip>("distZip") {

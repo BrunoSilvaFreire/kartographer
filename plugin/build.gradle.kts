@@ -45,6 +45,14 @@ publishing {
             groupId = "io.kartographer"
             artifactId = "kartographer-plugin"
             version = project.version.toString()
+            pom {
+                licenses {
+                    license {
+                        name.set("MIT")
+                        url.set("https://opensource.org/licenses/MIT")
+                    }
+                }
+            }
         }
     }
 }

@@ -108,6 +108,14 @@ subprojects {
             publications {
                 create<MavenPublication>("maven") {
                     from(components["java"])
+                    pom {
+                        licenses {
+                            license {
+                                name.set("MIT")
+                                url.set("https://opensource.org/licenses/MIT")
+                            }
+                        }
+                    }
                 }
             }
         }
