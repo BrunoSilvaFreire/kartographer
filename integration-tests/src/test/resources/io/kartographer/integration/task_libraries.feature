@@ -41,12 +41,12 @@ Feature: Task Libraries (Go, Proto, Gradle) Integration
   Scenario: Execute a GradleTask and check command generation
     Given a GradleTask named "my-gradle-task" with buildFile "build.gradle.kts", projectDir "subproject", using wrapper, and tasks "clean, test"
     When we dry-run the GradleTask "my-gradle-task"
-    Then the executed command should start with "./gradlew -b build.gradle.kts -p subproject clean test"
+    Then the executed command should start with "./gradlew -Dorg.gradle.daemon.idletimeout=600000 -b build.gradle.kts -p subproject clean test"
 
   Scenario: Execute a GradleTask without wrapper and with extra arguments
     Given a GradleTask named "gradle-no-wrapper" with extraArgs "--no-daemon", not using wrapper, and tasks "build"
     When we dry-run the GradleTask "gradle-no-wrapper"
-    Then the executed command should start with "gradle --no-daemon build"
+    Then the executed command should start with "gradle -Dorg.gradle.daemon.idletimeout=600000 --no-daemon build"
 
   Scenario: Execute a GradleTask with no tasks
     Given a GradleTask named "gradle-no-tasks" with no tasks

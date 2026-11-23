@@ -19,7 +19,7 @@ Feature: Container Tasks
   Scenario: Build a container image with platform, version and rootful client
     Given we load container script "examples/container/karto.kts"
     When we dry-run the ContainerBuild task "container-build-full"
-    Then the executed container command should be "sudo nerdctl build -t my-app:2.0.0 -f Dockerfile --build-arg VERSION=2.0.0 --platform linux/amd64 ."
+    Then the executed container command should be "sudo env GOMEMLIMIT=1GiB nerdctl build -t my-app:2.0.0 -f Dockerfile --build-arg VERSION=2.0.0 --platform linux/amd64 --output=type=image,unpack=true ."
     And the task "container-build-full" should require elevation
     And the task "docker-build" should not require elevation
 
