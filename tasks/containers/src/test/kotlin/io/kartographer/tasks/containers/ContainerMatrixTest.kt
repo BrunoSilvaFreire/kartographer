@@ -178,6 +178,42 @@ class ContainerMatrixTest {
     }
 
     @Test
+    fun `matrix builds carry the registry name, client, platforms, namespace and build args`() = runBlocking {
+        val registry = NodeRegistry()
+        TaskRegistry.withRegistry(registry) {
+            group("prod") {
+                group("containers") {
+                    containerMatrix(
+                        images = listOf(ContainerImage("app", "app/Containerfile", context = "src", imageName = "published")),
+                        registry = "r.example",
+                        namespace = "ns",
+                        releaseTag = "v1",
+                        client = ContainerClient.NERDCTL,
+                        platforms = listOf("linux/arm64"),
+                        buildArgs = mapOf("FOO" to "bar"),
+                    )
+                }
+            }
+        }
+        val build = registry.nodes.getValue(TaskId("prod/containers/build/app")) as ContainerBuild
+        val context = ExecutionContext(
+            projectDir = java.nio.file.Paths.get("").toAbsolutePath(),
+            worker = Worker(WorkerId("test-worker")),
+        )
+
+        val inputs = build.buildInputs(context)
+
+        assertEquals("r.example/ns/published", inputs.imageName)
+        assertEquals("app/Containerfile", inputs.containerfile)
+        assertEquals("src", inputs.context)
+        assertEquals(listOf("linux/arm64"), inputs.platforms)
+        assertEquals(ContainerClient.NERDCTL, inputs.containerClient)
+        assertEquals("k8s.io", inputs.namespace)
+        assertEquals("v1", inputs.version)
+        assertEquals(mapOf("FOO" to "bar"), inputs.buildArgs)
+    }
+
+    @Test
     fun `an image depending on one declared after it is rejected`() {
         val outOfOrder = listOf(
             ContainerImage("app", "Dockerfile", deps = listOf("base")),
