@@ -4,6 +4,8 @@ import io.kartographer.core.gradle.GradleDaemonPolicy
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeFalse
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -12,6 +14,13 @@ import java.io.PrintStream
 import java.nio.file.Path
 
 class CompileLocalPluginDaemonPolicyTest {
+
+    @BeforeEach
+    fun requiresPosixWrapper() {
+        // The fixture writes a /bin/sh `gradlew`; Windows builds invoke gradlew.bat instead, and
+        // this test exercises argument ordering only.
+        assumeFalse(System.getProperty("os.name").lowercase().contains("win"))
+    }
 
     @Test
     fun `A16 plugin builds pass the daemon policy flags before the build arguments`(@TempDir tempDir: Path) {
