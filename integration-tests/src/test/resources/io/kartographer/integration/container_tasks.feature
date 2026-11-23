@@ -38,3 +38,25 @@ Feature: Container Tasks
     When we dry-run the ContainerBuild task "docker-build-versioned"
     And we dry-run the ContainerPush task "docker-push" and expect failure
     Then the execution result should be failure
+
+  Scenario: A container matrix shares one capped build resource and wires pushes to builds
+    Given we load container script "examples/container/karto.kts"
+    Then the container task "matrix/build/alpha" should acquire the "container-build" semaphore with 2 permits
+    And the container task "matrix/build/beta" should acquire the "container-build" semaphore with 2 permits
+    And the container task "matrix/push/alpha" should acquire no semaphores
+    And the container task "matrix/push/alpha" should depend on "matrix/build/alpha"
+    And the container task "matrix/push/beta" should depend on "matrix/build/beta"
+    And the container push "matrix/push/beta" should read the build invocation "matrix/build/beta"
+
+  Scenario: Running the push group builds each image exactly once
+    Given we load container script "examples/container/karto.kts"
+    When we execute the container group "matrix/push"
+    Then the execution result should succeed
+    And exactly 2 container build commands should have run
+    And exactly 2 container push commands should have run
+    And the container command containing "build -t registry.example.com/team/alpha" should run before the command containing "build -t registry.example.com/team/beta"
+    And the container command containing "build -t registry.example.com/team/beta" should run before the command containing "push --all-platforms registry.example.com/team/beta"
+    And every container build command should contain:
+      | sudo env GOMEMLIMIT=1GiB        |
+      | --namespace k8s.io             |
+      | --output=type=image,unpack=true |

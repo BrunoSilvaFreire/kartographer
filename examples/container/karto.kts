@@ -33,3 +33,18 @@ task<ContainerPush>("container-push-rootful") {
     registry.set("my-reg.com")
     containerClient.set(ContainerClient.NERDCTL_ROOTFUL)
 }
+
+group("matrix") {
+    containerMatrix(
+        images = listOf(
+            ContainerImage("alpha", "containers/alpha/Containerfile"),
+            ContainerImage("beta", "containers/beta/Containerfile", deps = listOf("alpha")),
+        ),
+        registry = "registry.example.com",
+        namespace = "team",
+        releaseTag = "v1.2.3",
+        client = ContainerClient.NERDCTL_ROOTFUL,
+        platforms = listOf("linux/amd64", "linux/arm64"),
+        maxConcurrentBuilds = 2,
+    )
+}

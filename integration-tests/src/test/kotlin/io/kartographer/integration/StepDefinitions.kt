@@ -4,6 +4,7 @@ import io.cucumber.java.en.Given
 import io.cucumber.java.en.When
 import io.cucumber.java.en.Then
 import io.kartographer.core.*
+import io.kartographer.core.gradle.GradleDaemonPolicy
 import io.kartographer.core.model.*
 import io.kartographer.core.scheduler.ConcurrentScheduler
 import io.kartographer.tasks.go.*
@@ -26,6 +27,7 @@ class StepDefinitions {
     private var executionTimeMs: Long = 0
     private val customPropertyValues = mutableMapOf<String, String>()
     private val capturedCommands = mutableListOf<String>()
+    private val environmentOverrides = mutableMapOf<String, String>()
     
     private val mockExecutionEnv = object : ExecutionEnvironment {
         override suspend fun execute(command: String, workingDir: String, environment: Map<String, String>, requiresElevation: Boolean): Int {
@@ -534,5 +536,59 @@ class StepDefinitions {
         executionResult = context.executeGo {
             arg("version")
         }
+    }
+
+    // Step Definitions for the Gradle daemon policy in task_libraries.feature
+    @Given("the karto environment sets {string} to {string}")
+    fun given_karto_environment(key: String, value: String) {
+        environmentOverrides[key] = value
+    }
+
+    @Given("the GradleTask {string} uses a throwaway Gradle daemon")
+    fun given_gradle_task_uses_throwaway_daemon(name: String) {
+        val task = tasks[name] as? GradleTask ?: throw IllegalArgumentException("GradleTask $name not found")
+        task.gradleDaemon = GradleDaemonPolicy.Throwaway
+    }
+
+    @When("we dry-run the GradleTask {string} under the karto environment")
+    fun when_dry_run_gradle_with_environment(name: String) = runBlocking {
+        val task = tasks[name] as GradleTask
+        val context = ExecutionContext(
+            projectDir = projectDir ?: Files.createTempDirectory("kartographer-cucumber-dry"),
+            environment = System.getenv() + environmentOverrides,
+            worker = Worker(WorkerId("test-worker")),
+            executionEnvironment = mockExecutionEnv
+        )
+        capturedCommands.clear()
+        executionResult = task.execute(context)
+    }
+
+    @Then("the executed command should contain {string}")
+    fun then_command_contains(expectedPiece: String) {
+        val cmd = capturedCommands.firstOrNull()
+        assertNotNull(cmd, "No command was generated")
+        assertTrue(expectedPiece in cmd, "Command '$cmd' did not contain '$expectedPiece'")
+    }
+
+    @Then("the executed command should not contain {string}")
+    fun then_command_does_not_contain(unexpectedPiece: String) {
+        val cmd = capturedCommands.firstOrNull()
+        assertNotNull(cmd, "No command was generated")
+        assertTrue(unexpectedPiece !in cmd, "Command '$cmd' should not contain '$unexpectedPiece'")
+    }
+
+    @Then("no command should have been executed")
+    fun then_no_command_executed() {
+        assertTrue(capturedCommands.isEmpty(), "Expected no command to run, but got $capturedCommands")
+    }
+
+    @Then("the task failure message should mention {string}")
+    fun then_failure_message_mentions(fragment: String) {
+        val res = executionResult as? ExecutionResult.Failure<*>
+            ?: throw AssertionError("Expected failure but got $executionResult")
+        assertTrue(
+            res.error.message?.contains(fragment) == true,
+            "Expected failure message to mention '$fragment' but was: ${res.error.message}"
+        )
     }
 }
