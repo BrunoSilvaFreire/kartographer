@@ -35,6 +35,8 @@ dependencies {
 
 val bundleDir = layout.buildDirectory.dir("bundle")
 val startScriptsDir = layout.buildDirectory.dir("startScripts")
+val cliJvmOpts = listOf("-Xmx256m", "-XX:+UseSerialGC")
+val daemonJvmOpts = listOf("-Xmx1g", "-XX:MaxMetaspaceSize=384m", "-XX:G1PeriodicGCInterval=300000")
 
 // The CLI (via Mosaic) and the daemon would otherwise resolve different coroutines versions,
 // leaving one launcher pointing at a jar the shared lib/ never contains. The bundle has to
@@ -57,6 +59,8 @@ val kartographerStartScripts = tasks.register<CreateStartScripts>("kartographerS
     classpath = cliRuntime
     outputDir = startScriptsDir.get().asFile
     executableDir = "bin"
+    defaultJvmOpts = cliJvmOpts
+    optsEnvironmentVar = "KARTOGRAPHER_OPTS"
 }
 
 val daemonStartScripts = tasks.register<CreateStartScripts>("kartographerDaemonStartScripts") {
@@ -65,6 +69,8 @@ val daemonStartScripts = tasks.register<CreateStartScripts>("kartographerDaemonS
     classpath = daemonRuntime
     outputDir = startScriptsDir.get().asFile
     executableDir = "bin"
+    defaultJvmOpts = daemonJvmOpts
+    optsEnvironmentVar = "KARTOGRAPHER_DAEMON_OPTS"
 }
 
 val stageBundle = tasks.register<Sync>("stageBundle") {
@@ -160,7 +166,8 @@ val writeDaemonLauncher = tasks.register("writeDaemonLauncher") {
         output.parentFile.mkdirs()
         output.writeText(
             "main-jar=kartographer-daemon-app.jar\n" +
-                "main-class=io.kartographer.daemon.MainKt\n"
+                "main-class=io.kartographer.daemon.MainKt\n" +
+                "java-options=${daemonJvmOpts.joinToString(" ")}\n"
         )
     }
 }
@@ -178,6 +185,8 @@ val packageDeb = tasks.register<Exec>("packageDeb") {
         "--input", jpackageInput.get().asFile.absolutePath,
         "--main-jar", "kartographer-cli.jar",
         "--main-class", "io.kartographer.cli.MainKt",
+        "--java-options", cliJvmOpts[0],
+        "--java-options", cliJvmOpts[1],
         "--add-launcher", "kartographer-daemon=${daemonLauncherFile.get().asFile.absolutePath}",
         "--name", "kartographer",
         "--app-version", jpackageVersion.get(),
@@ -200,6 +209,8 @@ val packageRpm = tasks.register<Exec>("packageRpm") {
         "--input", jpackageInput.get().asFile.absolutePath,
         "--main-jar", "kartographer-cli.jar",
         "--main-class", "io.kartographer.cli.MainKt",
+        "--java-options", cliJvmOpts[0],
+        "--java-options", cliJvmOpts[1],
         "--add-launcher", "kartographer-daemon=${daemonLauncherFile.get().asFile.absolutePath}",
         "--name", "kartographer",
         "--app-version", jpackageVersion.get(),
@@ -222,6 +233,8 @@ val packageMsi = tasks.register<Exec>("packageMsi") {
         "--input", jpackageInput.get().asFile.absolutePath,
         "--main-jar", "kartographer-cli.jar",
         "--main-class", "io.kartographer.cli.MainKt",
+        "--java-options", cliJvmOpts[0],
+        "--java-options", cliJvmOpts[1],
         "--add-launcher", "kartographer-daemon=${daemonLauncherFile.get().asFile.absolutePath}",
         "--name", "kartographer",
         "--app-version", jpackageVersion.get(),

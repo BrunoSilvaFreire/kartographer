@@ -63,6 +63,20 @@ Every archive contains both launchers in `bin/`: `kartographer` (CLI) and
 `./bootstrap.sh` remains the developer path: it builds `installDist` and symlinks `kartographer`
 and `kartographer-daemon` into `~/.local/bin`.
 
+## Memory
+
+The daemon defaults to a 1 GiB heap and 384 MiB metaspace; the CLI defaults to a 256 MiB heap and
+Serial GC. Override the daemon at startup with `KARTOGRAPHER_DAEMON_OPTS` (for example,
+`KARTOGRAPHER_DAEMON_OPTS=-Xmx4g`) or the CLI with `KARTOGRAPHER_OPTS=-Xmx512m`. These settings
+apply when each process starts; restart the daemon to change its heap. An idle daemon returns free
+heap periodically and exits after 60 minutes by default; set `KARTOGRAPHER_DAEMON_IDLE_MINUTES` to
+change that timeout (`0` disables it).
+
+Gradle builds launched by Kartographer keep a Gradle daemon for 10 idle minutes by default. Set
+`KARTOGRAPHER_GRADLE_DAEMON=throwaway` to use a one-shot build, or set it to a positive number of
+minutes to change the timeout. A `GradleTask` can override the environment per task with
+`gradleDaemon = GradleDaemonPolicy.Throwaway` or `GradleDaemonPolicy.KeepAlive(30)`.
+
 ### Agent skills
 
 The [`docs/skills/`](docs/skills) directory holds the Kartographer skill guides used by coding

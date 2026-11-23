@@ -8,7 +8,7 @@ import kotlin.system.exitProcess
 
 private val logger = LoggerFactory.getLogger("io.kartographer.daemon.Main")
 
-private const val USAGE = """
+internal const val USAGE = """
 Usage: kartographer-daemon [options]
 
   --socket <path>        Unix socket to listen on (default: ${'$'}XDG_RUNTIME_DIR/kartographer/daemon.sock)
@@ -16,20 +16,24 @@ Usage: kartographer-daemon [options]
   --listen-tcp <port>    Also listen on a TCP port. Off by default: the daemon runs arbitrary
                          task code as you, and a loopback port is reachable by every process
                          on the machine, whereas the socket is 0600.
-  --idle-timeout <mins>  Exit after this many minutes with no runs (default: 180, 0 disables)
+  --idle-timeout <mins>  Exit after this many minutes with no runs
+                         (default: ${'$'}KARTOGRAPHER_DAEMON_IDLE_MINUTES, else 60; 0 disables)
   --help                 Show this message
 """
 
-private class Options(
+internal class Options(
     val socket: File?,
     val tcpPort: Int?,
     val idleTimeoutMinutes: Long
 )
 
-private fun parse(args: Array<String>): Options {
+internal fun parse(
+    args: Array<String>,
+    idleTimeoutEnv: String? = System.getenv("KARTOGRAPHER_DAEMON_IDLE_MINUTES")
+): Options {
     var socket: File? = DaemonEndpoint.socketPath()
     var tcpPort: Int? = null
-    var idleTimeout = 180L
+    var idleTimeout = idleTimeoutEnv?.toLongOrNull() ?: 60L
 
     var i = 0
     while (i < args.size) {

@@ -27,7 +27,7 @@ import java.nio.file.Paths
  * This is the only way to attach structured fields (`KARTO_RUN_ID`, `KARTO_TASK`, ...) on Linux;
  * journald's native protocol is a datagram unix socket that the JDK cannot write to directly.
  */
-class JournaldSink private constructor(private val systemd: Systemd) : TaskLogSink {
+class JournaldSink internal constructor(private val systemd: Systemd) : TaskLogSink {
 
     override fun write(record: TaskLogRecord) {
         val fields = mutableListOf(
@@ -54,18 +54,22 @@ class JournaldSink private constructor(private val systemd: Systemd) : TaskLogSi
             val bytes = "$field\n".toByteArray(Charsets.UTF_8)
             Memory(bytes.size.toLong()).also { it.write(0, bytes, 0, bytes.size) }
         }
-        @Suppress("UNCHECKED_CAST")
-        val iovecs = Iovec().toArray(fields.size) as Array<Iovec>
-        for (i in fields.indices) {
-            iovecs[i].iov_base = buffers[i]
-            iovecs[i].iov_len = NativeLong(buffers[i].size())
-            iovecs[i].write()
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val iovecs = Iovec().toArray(fields.size) as Array<Iovec>
+            for (i in fields.indices) {
+                iovecs[i].iov_base = buffers[i]
+                iovecs[i].iov_len = NativeLong(buffers[i].size())
+                iovecs[i].write()
+            }
+            // TODO: check the negative-errno return and throw, so TaskLogObserver's one-time warning surfaces dropped journald records.
+            systemd.sd_journal_sendv(iovecs, fields.size)
+        } finally {
+            buffers.forEach { it.close() }
         }
-        // TODO: check the negative-errno return and throw, so TaskLogObserver's one-time warning surfaces dropped journald records.
-        systemd.sd_journal_sendv(iovecs, fields.size)
     }
 
-    interface Systemd : Library {
+    internal interface Systemd : Library {
         fun sd_journal_sendv(iov: Array<Iovec>, n: Int): Int
     }
 

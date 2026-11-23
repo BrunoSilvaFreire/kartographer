@@ -45,7 +45,7 @@ class TaskLogObserverTest {
             val store = FileTaskLogStore(tmp.resolve("runs"), TaskLogConfig(compress = false))
             val sink = store.openRun("run-42", Instant.now())
 
-            val forwarded = mutableListOf<ExecutionEvent>()
+            val forwarded = java.util.Collections.synchronizedList(mutableListOf<ExecutionEvent>())
             val delegate = object : ExecutionObserver {
                 override fun onEvent(event: ExecutionEvent) {
                     forwarded.add(event)

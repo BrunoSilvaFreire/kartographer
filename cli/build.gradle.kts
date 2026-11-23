@@ -35,6 +35,11 @@ dependencies {
 
 application {
     mainClass.set("io.kartographer.cli.MainKt")
+    applicationDefaultJvmArgs = listOf("-Xmx256m", "-XX:+UseSerialGC")
+}
+
+tasks.startScripts {
+    optsEnvironmentVar = "KARTOGRAPHER_OPTS"
 }
 
 tasks.test {

@@ -177,7 +177,7 @@ class LocalProcessExecutorTest {
         // Spawn a multi-tier hierarchy: sh -> sh -> sleep
         val job = launch(Dispatchers.IO) {
             executor.execute(
-                command = "sh -c 'sh -c \"echo NESTED_READY; sleep 60\"'",
+                command = "sh -c 'sh -c \"echo NESTED_READY; sleep 62\"'",
                 workingDir = Paths.get("").toAbsolutePath().toString(),
                 environment = emptyMap()
             )
@@ -192,8 +192,8 @@ class LocalProcessExecutorTest {
         job.cancel()
         job.join()
 
-        // Verify that no lingering 'sleep 60' or child processes remain
-        val checkProc = ProcessBuilder("sh", "-c", "pgrep -f '[s]leep 60' || true").start()
+        // Verify that no lingering 'sleep 62' or child processes remain
+        val checkProc = ProcessBuilder("sh", "-c", "pgrep -f '[s]leep 62' || true").start()
         val pids = checkProc.inputStream.bufferedReader().readText().trim()
         checkProc.waitFor()
         assertEquals("", pids, "Expected no lingering descendant sleep processes, found PIDs: $pids")
