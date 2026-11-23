@@ -1,0 +1,82 @@
+name: Bug report
+description: Something in Kartographer does not work as documented
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. `karto doctor --json` answers most
+        environment questions in one go, so please run it from the project directory where the
+        problem happens and paste the result below. It never contacts the network or starts the
+        daemon, so it is safe to share — review it once for paths you would rather not disclose.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: What you expected, and what actually happened.
+      placeholder: It was not immediately obvious that ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, the relevant part of `karto.kts`, and anything else needed to see it.
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `karto doctor --json`
+      description: Paste the whole document. If `karto` cannot start at all, say so here instead.
+      render: json
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kartographer version
+      description: The release tag, or `git rev-parse --short HEAD` when built from source.
+      placeholder: 0.2.0 (or 3f2a1b9)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install Kartographer?
+      options:
+        - Release .deb
+        - Release .rpm
+        - Release .msi
+        - Release .zip / .tar.gz archive
+        - Container image (ghcr.io)
+        - Built from source (./bootstrap.sh)
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04, Fedora 40, macOS 14.5, Windows 11, ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Relevant output or logs
+      description: Error text, `karto run ...` output, or a daemon log excerpt. Redact secrets.
+      render: shell
+    validations:
+      required: false
