@@ -61,3 +61,32 @@ Feature: Task Libraries (Go, Proto, Gradle) Integration
   Scenario: Execute a custom Go command with no command name
     When we dry-run a custom Go command with no command name
     Then the executed command should start with "go version"
+
+  Scenario: A throwaway Gradle daemon is selected from the environment
+    Given a GradleTask named "throwaway-gradle" with buildFile "build.gradle.kts", projectDir "subproject", using wrapper, and tasks "build"
+    And the karto environment sets "KARTOGRAPHER_GRADLE_DAEMON" to "throwaway"
+    When we dry-run the GradleTask "throwaway-gradle" under the karto environment
+    Then the executed command should start with "./gradlew --no-daemon -b build.gradle.kts -p subproject build"
+    And the executed command should not contain "idletimeout"
+
+  Scenario: A Gradle daemon idle timeout can be set in minutes
+    Given a GradleTask named "idle-gradle" with buildFile "build.gradle.kts", projectDir "subproject", using wrapper, and tasks "assemble"
+    And the karto environment sets "KARTOGRAPHER_GRADLE_DAEMON" to "3"
+    When we dry-run the GradleTask "idle-gradle" under the karto environment
+    Then the executed command should start with "./gradlew -Dorg.gradle.daemon.idletimeout=180000 -b build.gradle.kts -p subproject assemble"
+
+  Scenario: An invalid Gradle daemon policy fails before any command runs
+    Given a GradleTask named "invalid-gradle" with buildFile "build.gradle.kts", projectDir "subproject", using wrapper, and tasks "build"
+    And the karto environment sets "KARTOGRAPHER_GRADLE_DAEMON" to "sometimes"
+    When we dry-run the GradleTask "invalid-gradle" under the karto environment
+    Then the task execution should fail with IllegalArgumentException
+    And the task failure message should mention "KARTOGRAPHER_GRADLE_DAEMON"
+    And no command should have been executed
+
+  Scenario: A per-task Gradle daemon policy overrides the environment
+    Given a GradleTask named "override-gradle" with buildFile "build.gradle.kts", projectDir "subproject", using wrapper, and tasks "test"
+    And the GradleTask "override-gradle" uses a throwaway Gradle daemon
+    And the karto environment sets "KARTOGRAPHER_GRADLE_DAEMON" to "30"
+    When we dry-run the GradleTask "override-gradle" under the karto environment
+    Then the executed command should start with "./gradlew --no-daemon -b build.gradle.kts -p subproject test"
+    And the executed command should not contain "idletimeout"
