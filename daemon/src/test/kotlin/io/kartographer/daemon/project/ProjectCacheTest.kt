@@ -76,4 +76,56 @@ class ProjectCacheTest {
         }
         assertTrue(error.message!!.contains("karto.kts"), "unexpected message: ${error.message}")
     }
+
+    @Test
+    fun `a relative or absolute kts override is resolved against the project`(@TempDir dir: File) = runBlocking {
+        val nested = File(dir, "alt").apply { mkdirs() }
+        val script = File(nested, "pipeline.kts").apply { writeText(scriptHeader + """task<ScriptedTask>("alt-task") { }""") }
+        val cache = ProjectCache()
+
+        val relative = cache.use(dir, "alt/pipeline.kts") { it.nodes.keys.toSet() }
+        assertEquals(setOf(TaskId("alt-task")), relative)
+
+        val absolute = cache.use(dir, script.absolutePath) { it.nodes.keys.toSet() }
+        assertEquals(setOf(TaskId("alt-task")), absolute)
+    }
+
+    @Test
+    fun `a compiled pipeline class name is accepted without a karto kts`(@TempDir dir: File) = runBlocking {
+        val nodes = ProjectCache().use(dir, CompiledFixturePipeline::class.java.name) { it.nodes.keys.toSet() }
+        assertEquals(setOf(TaskId("compiled")), nodes)
+    }
+
+    @Test
+    fun `a failed load is reported and does not poison the slot`(@TempDir dir: File) = runBlocking {
+        val script = File(dir, "karto.kts")
+        script.writeText(scriptHeader + "task<ScriptedTask>(\"broken\") {\n")
+        val cache = ProjectCache()
+
+        assertThrows(RuntimeException::class.java) {
+            runBlocking { cache.use(dir, null) { it } }
+        }
+        assertEquals(0, cache.size)
+
+        // The same cache can load the project once the script is fixed.
+        script.writeText(scriptHeader + """task<ScriptedTask>("fixed") { }""")
+        script.setLastModified(script.lastModified() + 2000)
+        val nodes = cache.use(dir, null) { it.nodes.keys.toSet() }
+        assertEquals(setOf(TaskId("fixed")), nodes)
+        assertEquals(1, cache.size)
+    }
+
+    @Test
+    fun `clear drops every resident pipeline`(@TempDir dir: File) = runBlocking {
+        writeScript(dir, "build")
+        val cache = ProjectCache()
+        cache.use(dir, null) { }
+        assertEquals(1, cache.size)
+
+        cache.clear()
+        assertEquals(0, cache.size)
+
+        // Still usable after shutdown-style cleanup.
+        assertEquals(setOf(TaskId("build")), cache.use(dir, null) { it.nodes.keys.toSet() })
+    }
 }
