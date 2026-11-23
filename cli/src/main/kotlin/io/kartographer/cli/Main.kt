@@ -491,29 +491,45 @@ class PsCommand : CliktCommand(name = "ps", help = "List active and recent pipel
     }
 
     fun echoTable(runs: List<RunInfo>) {
+        echo(formatTable(runs))
+    }
+
+    fun formatTable(runs: List<RunInfo>): String = buildString {
         val maxRunIdLen = maxOf(6, runs.maxOf { it.runId.length })
         val maxTargetLen = maxOf(6, runs.maxOf { it.targetTask.length })
         val maxStateLen = maxOf(6, runs.maxOf { it.state.length })
 
-        echo(
+        appendLine(
             "${"RUN ID".padEnd(maxRunIdLen)}   ${"TARGET".padEnd(maxTargetLen)}   " +
                 "${"STATUS".padEnd(maxStateLen)}   TASKS & OUTPUTS"
         )
-        echo("-".repeat(maxRunIdLen + maxTargetLen + maxStateLen + 40))
+        appendLine("-".repeat(maxRunIdLen + maxTargetLen + maxStateLen + 40))
 
         for (run in runs) {
             val taskSummaries = run.tasksList.joinToString("; ") { task ->
                 val outs = if (task.outputsMap.isNotEmpty()) {
                     " [${task.outputsMap.entries.joinToString(", ") { "${it.key}=${it.value}" }}]"
                 } else ""
-                "${task.taskName} (${task.state})$outs"
+                val prog = if (task.progressStatesCount > 0) {
+                    val snapshots = task.progressStatesList.map { RemoteEvents.fromProto(it) }
+                    val maxToShow = 2
+                    val shown = snapshots.take(maxToShow).map { s ->
+                        val rel = s.parentId?.let { "^$it/" }.orEmpty()
+                        val count = io.kartographer.cli.render.ProgressFormatters.formatCount(s)
+                        val metrics = io.kartographer.cli.render.ProgressFormatters.formatSnapshotMetrics(s)
+                        "${rel}${s.id}: $count | $metrics"
+                    }
+                    val truncation = if (snapshots.size > maxToShow) "; +${snapshots.size - maxToShow} more" else ""
+                    " {${shown.joinToString("; ")}$truncation}"
+                } else ""
+                "${task.taskName} (${task.state})$outs$prog"
             }
-            echo(
+            appendLine(
                 "${run.runId.padEnd(maxRunIdLen)}   ${run.targetTask.padEnd(maxTargetLen)}   " +
                     "${run.state.padEnd(maxStateLen)}   $taskSummaries"
             )
         }
-    }
+    }.trimEnd()
 
     fun formatJson(response: QueryRunsResponse): String {
         val jsonRuns = response.runsList.joinToString(",\n") { run ->
@@ -522,13 +538,45 @@ class PsCommand : CliktCommand(name = "ps", help = "List active and recent pipel
                     "\"${escapeJson(k)}\": \"${escapeJson(v)}\""
                 }
                 val errJson = if (task.errorMessage.isNotBlank()) ",\n      \"error\": \"${escapeJson(task.errorMessage)}\"" else ""
+                val progressJson = if (task.progressStatesCount > 0) {
+                    val itemsJson = task.progressStatesList.joinToString(",\n") { p ->
+                        val parentIdJson = if (p.hasParentId()) "\"${escapeJson(p.parentId)}\"" else "null"
+                        val expectedJson = if (p.hasExpected()) "${p.expected}" else "null"
+                        val totalJson = if (p.hasTotal()) "${p.total}" else "null"
+                        val currentJson = if (p.hasCurrent()) "${p.current}" else "null"
+                        val unitJson = if (p.hasUnit()) "\"${escapeJson(p.unit)}\"" else "null"
+                        val phaseJson = if (p.hasPhase()) "\"${escapeJson(p.phase)}\"" else "null"
+                        val statusName = RemoteEvents.fromProto(p.status).name
+                        """
+                        {
+                          "id": "${escapeJson(p.id)}",
+                          "label": "${escapeJson(p.label)}",
+                          "parentId": $parentIdJson,
+                          "expected": $expectedJson,
+                          "total": $totalJson,
+                          "current": $currentJson,
+                          "unit": $unitJson,
+                          "phase": $phaseJson,
+                          "status": "$statusName",
+                          "sequence": ${p.sequence},
+                          "startedAtMillis": ${p.startedAtMillis},
+                          "updatedAtMillis": ${p.updatedAtMillis},
+                          "recentRatePerSecond": ${p.recentRatePerSecond}
+                        }
+                        """.trimIndent()
+                    }
+                    ",\n      \"progress\": [\n${itemsJson.prependIndent("        ")}\n      ]"
+                } else {
+                    ",\n      \"progress\": null"
+                }
+
                 """
                 {
                   "task": "${escapeJson(task.taskName)}",
                   "state": "${escapeJson(task.state.name)}",
                   "startedAt": ${task.startedAtMillis},
                   "completedAt": ${task.completedAtMillis},
-                  "outputs": { $outputsJson }$errJson
+                  "outputs": { $outputsJson }$errJson$progressJson
                 }
                 """.trimIndent()
             }
@@ -551,13 +599,27 @@ class PsCommand : CliktCommand(name = "ps", help = "List active and recent pipel
         return "[\n${jsonRuns.prependIndent("  ")}\n]"
     }
 
-    private fun escapeJson(str: String): String =
-        str.replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\b", "\\b")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
+    private fun escapeJson(str: String): String {
+        val sb = StringBuilder()
+        for (c in str) {
+            when (c) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\b' -> sb.append("\\b")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> {
+                    if (c.code in 0..31) {
+                        sb.append(String.format("\\u%04x", c.code))
+                    } else {
+                        sb.append(c)
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
 }
 
 class StatusCommand : CliktCommand(name = "status", help = "Alias for 'ps': list active and recent runs") {

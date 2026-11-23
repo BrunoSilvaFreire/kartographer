@@ -23,6 +23,14 @@ sealed interface ExecutionEvent {
         val value: String,
         val secret: Boolean = false
     ) : ExecutionEvent
+    data class TaskProgress(
+        val task: Node,
+        val invocationId: String,
+        val stateId: String,
+        val parentId: String?,
+        val snapshot: ProgressStateSnapshot,
+        val status: ProgressStatus
+    ) : ExecutionEvent
     data class PipelineCompleted(val result: ExecutionResult<*>) : ExecutionEvent
     data class PromptRequested(val task: Node?, val message: String) : ExecutionEvent
     object PromptCompleted : ExecutionEvent

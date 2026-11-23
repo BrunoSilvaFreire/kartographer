@@ -40,6 +40,7 @@ class KartographerDaemonService(
 
     companion object {
         private val logger = LoggerFactory.getLogger(KartographerDaemonService::class.java)
+        const val OUTBOUND_BUFFER_CAPACITY = 64
     }
 
     private val startedAtMillis = System.currentTimeMillis()
@@ -105,7 +106,7 @@ class KartographerDaemonService(
         runTracker.queryRuns(request)
 
     override fun runPipeline(requests: Flow<RunClientMessage>): Flow<RunServerMessage> = channelFlow {
-        val outbound = Channel<RunServerMessage>(Channel.UNLIMITED)
+        val outbound = Channel<RunServerMessage>(OUTBOUND_BUFFER_CAPACITY)
         val started = CompletableDeferred<RunStart>()
         val earlyStdin = mutableListOf<String>()
         var session: RunSession? = null
@@ -173,7 +174,10 @@ class KartographerDaemonService(
                         }
                         // Ctrl-C in the CLI: cancelling the job unwinds the scheduler's
                         // supervisor scope, which kills the child processes with it.
-                        RunClientMessage.MessageCase.CANCEL -> runJob.cancel()
+                        RunClientMessage.MessageCase.CANCEL -> {
+                            session?.cancel("run cancelled")
+                            runJob.cancel()
+                        }
                         else -> Unit
                     }
                 }
@@ -181,6 +185,7 @@ class KartographerDaemonService(
                 // The client hung up. Nothing will ever answer an outstanding prompt, so
                 // release the tasks blocked on one instead of leaving them parked forever.
                 session?.abandonPrompts("client disconnected")
+                session?.cancel("client disconnected")
                 if (runJob.isActive) {
                     runJob.cancel()
                 }

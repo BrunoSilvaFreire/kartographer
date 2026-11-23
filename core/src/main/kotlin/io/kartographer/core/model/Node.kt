@@ -104,6 +104,20 @@ abstract class Task<I : InputSet, O : OutputSet>(name: String) : Node(name) {
         private set
     var serviceSpec: ServiceSpec? = null
         private set
+    var progressSpec: ProgressSpec? = null
+        private set
+
+    fun progress(configure: ProgressSpec.() -> Unit) {
+        check(progressSpec == null) { "Task '$name' already has a progress declaration." }
+        progressSpec = ProgressSpec().apply(configure).validated()
+    }
+
+    fun progress(expected: Long, unit: String? = null) {
+        progress {
+            this.expected = expected
+            this.unit = unit
+        }
+    }
 
     fun service(configure: ServiceSpec.() -> Unit) {
         check(serviceSpec == null) { "Task '$name' is already configured as a service." }
@@ -297,5 +311,21 @@ abstract class Task<I : InputSet, O : OutputSet>(name: String) : Node(name) {
         val builder = TopologyBuilder()
         builder.block()
         topologyRequirements.addAll(builder.requirements)
+    }
+}
+
+class ProgressSpec {
+    var expected: Long? = null
+    var unit: String? = null
+
+    fun validated(): ProgressSpec {
+        expected?.let {
+            require(it > 0) { "Declared progress expected must be positive, was $it." }
+        }
+        unit?.let {
+            require(it.length <= 64) { "Declared progress unit length exceeds 64 characters." }
+            require(it.none { c -> c.isISOControl() }) { "Declared progress unit must not contain control characters." }
+        }
+        return this
     }
 }

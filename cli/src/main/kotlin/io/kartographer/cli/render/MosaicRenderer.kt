@@ -19,6 +19,8 @@ import io.kartographer.core.model.ExecutionEvent
 import io.kartographer.core.model.ExecutionResult
 import io.kartographer.core.model.Node
 import io.kartographer.core.model.DependencyCondition
+import io.kartographer.core.model.ProgressStateSnapshot
+import io.kartographer.core.model.ProgressStatus
 import io.kartographer.core.model.graph.AdjacencyList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -68,7 +70,8 @@ data class TaskViewState(
     val name: String,
     val status: TaskStatus = TaskStatus.QUEUED,
     val logs: ArrayDeque<String> = ArrayDeque(MAX_LOG_LINES),
-    val outputs: Map<String, String> = emptyMap()
+    val outputs: Map<String, String> = emptyMap(),
+    val progress: Map<String, ProgressStateSnapshot> = emptyMap()
 )
 
 data class PipelineViewState(
@@ -156,6 +159,25 @@ internal fun reduce(state: PipelineViewState, event: ExecutionEvent): PipelineVi
         state.copy(tasks = tasks, completedCount = state.completedCount + 1)
     }
 
+    is ExecutionEvent.TaskProgress -> {
+        val tasks = state.tasks.toMutableMap()
+        val tvs = tasks[event.task.name] ?: TaskViewState(event.task.name)
+        val existing = tvs.progress[event.stateId]
+        val shouldUpdate = existing == null || (
+            event.snapshot.sequence > existing.sequence &&
+            (!existing.status.isTerminal || event.snapshot.status.isTerminal)
+        ) || (event.snapshot.sequence == existing.sequence && event.snapshot.status.isTerminal)
+
+        if (shouldUpdate) {
+            val updatedProgress = tvs.progress.toMutableMap()
+            updatedProgress[event.stateId] = event.snapshot
+            tasks[event.task.name] = tvs.copy(progress = updatedProgress)
+            state.copy(tasks = tasks)
+        } else {
+            state
+        }
+    }
+
     is ExecutionEvent.PipelineCompleted ->
         state.copy(isFinished = true, finalResult = event.result)
 
@@ -178,15 +200,36 @@ private fun topoOrder(graph: AdjacencyList<Node, DependencyCondition>): List<Str
     return order
 }
 
+private fun compactProgressLabel(progress: Map<String, ProgressStateSnapshot>): String? {
+    if (progress.isEmpty()) return null
+    val active = progress.values.firstOrNull { it.status == ProgressStatus.RUNNING }
+        ?: progress.values.lastOrNull() ?: return null
+    return when {
+        active.isDeterminate -> "${((active.fraction ?: 0.0) * 100).toInt()}%"
+        active.isCountOnly -> "${active.current}"
+        else -> null
+    }
+}
+
 /** Short, single-column label for a node in the graph; the full name lives in the detail pane. */
-private fun nodeLabel(name: String, status: TaskStatus, selected: Boolean, spinnerFrame: Int, maxWidth: Int): String {
+private fun nodeLabel(
+    name: String,
+    status: TaskStatus,
+    selected: Boolean,
+    spinnerFrame: Int,
+    maxWidth: Int,
+    progress: Map<String, ProgressStateSnapshot> = emptyMap()
+): String {
     val glyph = statusGlyph(status, spinnerFrame)
-    val short = name.substringAfterLast('/').take(maxWidth - 2)
+    val prog = if (status == TaskStatus.RUNNING) compactProgressLabel(progress)?.let { " $it" }.orEmpty() else ""
+    val availableNameWidth = (maxWidth - 2 - glyph.length - prog.length).coerceAtLeast(3)
+    val short = name.substringAfterLast('/').take(availableNameWidth)
     val marker = if (selected) ">" else " "
-    return "$marker$glyph$short"
+    return "$marker$glyph$short$prog"
 }
 
 class MosaicRenderer : Renderer, PromptRenderer {
+    private val progressTimings = mutableMapOf<String, ProgressFormatters.Timing>()
     override val events = Channel<ExecutionEvent>(Channel.UNLIMITED)
     override val promptAnswers = Channel<PromptAnswer>(Channel.UNLIMITED)
     private val promptRequests = Channel<PromptRequest>(Channel.UNLIMITED)
@@ -222,6 +265,11 @@ class MosaicRenderer : Renderer, PromptRenderer {
                             promptBuffer = ""
                         }
                         is ExecutionEvent -> {
+                            if (next is ExecutionEvent.TaskProgress) {
+                                progressTimings.getOrPut("${next.task.name}:${next.stateId}") {
+                                    ProgressFormatters.Timing(next.snapshot.startedAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis())
+                                }.format(next.snapshot)
+                            }
                             state = reduce(state, next)
                             // Give the terminal a frame to paint the final summary before teardown.
                             if (next is ExecutionEvent.PipelineCompleted) delay(300)
@@ -341,10 +389,11 @@ class MosaicRenderer : Renderer, PromptRenderer {
             Text(edgesHighlight, color = Color.Yellow)
             for (v in graph.allVerticesIndices()) {
                 val node = graph.vertex(v)!!
-                val status = state.tasks[node.name]?.status ?: TaskStatus.QUEUED
+                val tvs = state.tasks[node.name]
+                val status = tvs?.status ?: TaskStatus.QUEUED
                 val isSelected = node.name == selected
                 Text(
-                    nodeLabel(node.name, status, isSelected, spinnerFrame, layout.nodeWidth),
+                    nodeLabel(node.name, status, isSelected, spinnerFrame, layout.nodeWidth, tvs?.progress.orEmpty()),
                     color = if (isSelected) Color.Black else statusColor(status),
                     background = if (isSelected) Color.Yellow else Color.Unspecified
                 )
@@ -373,6 +422,42 @@ class MosaicRenderer : Renderer, PromptRenderer {
         val status = tvs?.status ?: TaskStatus.QUEUED
         Text("-- $name --", color = statusColor(status), background = Color(30, 30, 30))
         Text("${statusGlyph(status, spinnerFrame)} ${statusLabel(status)}", color = statusColor(status))
+
+        if (tvs != null && tvs.progress.isNotEmpty()) {
+            Text("")
+            Text("Progress:", color = Color(180, 180, 180))
+            val terminalSize = LocalTerminalState.current.size
+            val maxCol = kotlin.math.max(40, terminalSize.columns - 4)
+            val hierarchy = ProgressFormatters.buildHierarchy(tvs.progress.values)
+            val maxToShow = 20
+            val shown = hierarchy.take(maxToShow)
+            val spinnerGlyph = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.size]
+
+            for (item in shown) {
+                val formatted = ProgressFormatters.formatStateLine(
+                    snapshot = item.snapshot,
+                    spinnerGlyph = spinnerGlyph,
+                    depth = item.depth,
+                    maxWidth = maxCol,
+                    timing = progressTimings.getOrPut("$name:${item.snapshot.id}") {
+                        ProgressFormatters.Timing(item.snapshot.startedAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis())
+                    }
+                )
+                val lineText = if (item.hasChildFailure && item.snapshot.status != ProgressStatus.FAILED) {
+                    "$formatted [Child FAILED]"
+                } else formatted
+                val color = when (item.snapshot.status) {
+                    ProgressStatus.FAILED -> Color.Red
+                    ProgressStatus.DONE -> Color.Green
+                    ProgressStatus.RUNNING -> Color.Yellow
+                    ProgressStatus.CANCELLED -> Color(140, 140, 140)
+                }
+                Text(lineText, color = color)
+            }
+            if (hierarchy.size > maxToShow) {
+                Text("  ... and ${hierarchy.size - maxToShow} more", color = Color(128, 128, 128))
+            }
+        }
 
         if (tvs != null && tvs.outputs.isNotEmpty()) {
             Text("")

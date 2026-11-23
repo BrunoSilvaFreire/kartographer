@@ -5,11 +5,16 @@ import io.kartographer.core.model.ExecutionResult
 import io.kartographer.core.model.Node
 import io.kartographer.core.model.NoOutputs
 import io.kartographer.core.model.DependencyCondition
+import io.kartographer.core.model.ProgressStateSnapshot
+import io.kartographer.core.model.ProgressStatus
 import io.kartographer.core.model.TaskLifecycle
 import io.kartographer.core.model.graph.AdjacencyList
+import io.kartographer.daemon.proto.ProgressStateSnapshotProto
+import io.kartographer.daemon.proto.ProgressStatusProto
 import io.kartographer.daemon.proto.ResolvedNode
 import io.kartographer.daemon.proto.RunServerMessage
 import io.kartographer.daemon.proto.RunStatus
+import io.kartographer.daemon.proto.progressStateSnapshotProto
 
 /**
  * Translates the daemon's stream back into the [ExecutionEvent] model the renderers expect.
@@ -72,8 +77,66 @@ object RemoteEvents {
                 message.pipelineCompleted.exitCode
             )
         )
+        RunServerMessage.MessageCase.TASK_PROGRESS -> {
+            val proto = message.taskProgress
+            ExecutionEvent.TaskProgress(
+                task = RemoteNode(proto.task, proto.invocationId),
+                invocationId = proto.invocationId,
+                stateId = proto.stateId,
+                parentId = if (proto.hasParentId()) proto.parentId else null,
+                snapshot = fromProto(proto.snapshot),
+                status = fromProto(proto.status)
+            )
+        }
         else -> null
     }
+
+    fun toProto(status: ProgressStatus): ProgressStatusProto = when (status) {
+        ProgressStatus.RUNNING -> ProgressStatusProto.PROGRESS_RUNNING
+        ProgressStatus.DONE -> ProgressStatusProto.PROGRESS_DONE
+        ProgressStatus.FAILED -> ProgressStatusProto.PROGRESS_FAILED
+        ProgressStatus.CANCELLED -> ProgressStatusProto.PROGRESS_CANCELLED
+    }
+
+    fun fromProto(status: ProgressStatusProto): ProgressStatus = when (status) {
+        ProgressStatusProto.PROGRESS_RUNNING -> ProgressStatus.RUNNING
+        ProgressStatusProto.PROGRESS_DONE -> ProgressStatus.DONE
+        ProgressStatusProto.PROGRESS_FAILED -> ProgressStatus.FAILED
+        ProgressStatusProto.PROGRESS_CANCELLED -> ProgressStatus.CANCELLED
+        else -> ProgressStatus.RUNNING
+    }
+
+    fun toProto(snapshot: ProgressStateSnapshot): ProgressStateSnapshotProto = progressStateSnapshotProto {
+        id = snapshot.id
+        label = snapshot.label
+        snapshot.parentId?.let { parentId = it }
+        snapshot.expected?.let { expected = it }
+        snapshot.total?.let { total = it }
+        snapshot.current?.let { current = it }
+        snapshot.unit?.let { unit = it }
+        snapshot.phase?.let { phase = it }
+        this.status = toProto(snapshot.status)
+        sequence = snapshot.sequence
+        startedAtMillis = snapshot.startedAtMillis
+        updatedAtMillis = snapshot.updatedAtMillis
+        recentRatePerSecond = snapshot.recentRatePerSecond
+    }
+
+    fun fromProto(proto: ProgressStateSnapshotProto): ProgressStateSnapshot = ProgressStateSnapshot(
+        id = proto.id,
+        label = proto.label,
+        parentId = if (proto.hasParentId()) proto.parentId else null,
+        expected = if (proto.hasExpected()) proto.expected else null,
+        total = if (proto.hasTotal()) proto.total else null,
+        current = if (proto.hasCurrent()) proto.current else null,
+        unit = if (proto.hasUnit()) proto.unit else null,
+        phase = if (proto.hasPhase()) proto.phase else null,
+        status = fromProto(proto.status),
+        sequence = proto.sequence,
+        startedAtMillis = proto.startedAtMillis,
+        updatedAtMillis = proto.updatedAtMillis,
+        recentRatePerSecond = proto.recentRatePerSecond
+    )
 
     fun toResult(status: RunStatus, errorMessage: String, exitCode: Int): ExecutionResult<NoOutputs> = when (status) {
         RunStatus.RUN_SUCCESS -> ExecutionResult.Success(NoOutputs())

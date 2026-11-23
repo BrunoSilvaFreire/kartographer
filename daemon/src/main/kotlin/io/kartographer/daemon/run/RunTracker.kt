@@ -1,16 +1,46 @@
 package io.kartographer.daemon.run
 
+import io.kartographer.core.model.ProgressStateSnapshot
+import io.kartographer.core.model.ProgressStatus
+import io.kartographer.daemon.proto.ProgressStateSnapshotProto
+import io.kartographer.daemon.proto.ProgressStatusProto
 import io.kartographer.daemon.proto.QueryRunsRequest
 import io.kartographer.daemon.proto.QueryRunsResponse
 import io.kartographer.daemon.proto.RunInfo
 import io.kartographer.daemon.proto.TaskExecutionInfo
 import io.kartographer.daemon.proto.TaskExecutionState
+import io.kartographer.daemon.proto.progressStateSnapshotProto
 import io.kartographer.daemon.proto.queryRunsResponse
 import io.kartographer.daemon.proto.runInfo
 import io.kartographer.daemon.proto.taskExecutionInfo
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
+
+private const val MAX_RUN_TRACKER_PROGRESS_STATES = 500
+
+fun ProgressStatus.toProto(): ProgressStatusProto = when (this) {
+    ProgressStatus.RUNNING -> ProgressStatusProto.PROGRESS_RUNNING
+    ProgressStatus.DONE -> ProgressStatusProto.PROGRESS_DONE
+    ProgressStatus.FAILED -> ProgressStatusProto.PROGRESS_FAILED
+    ProgressStatus.CANCELLED -> ProgressStatusProto.PROGRESS_CANCELLED
+}
+
+fun ProgressStateSnapshot.toProto(): ProgressStateSnapshotProto = progressStateSnapshotProto {
+    id = this@toProto.id
+    label = this@toProto.label
+    this@toProto.parentId?.let { parentId = it }
+    this@toProto.expected?.let { expected = it }
+    this@toProto.total?.let { total = it }
+    this@toProto.current?.let { current = it }
+    this@toProto.unit?.let { unit = it }
+    this@toProto.phase?.let { phase = it }
+    status = this@toProto.status.toProto()
+    sequence = this@toProto.sequence
+    startedAtMillis = this@toProto.startedAtMillis
+    updatedAtMillis = this@toProto.updatedAtMillis
+    recentRatePerSecond = this@toProto.recentRatePerSecond
+}
 
 class RunTracker(private val maxRecentRuns: Int = 50) {
 
@@ -21,7 +51,8 @@ class RunTracker(private val maxRecentRuns: Int = 50) {
         @Volatile var startedAtMillis: Long = 0L,
         @Volatile var completedAtMillis: Long = 0L,
         val outputs: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
-        @Volatile var errorMessage: String = ""
+        @Volatile var errorMessage: String = "",
+        val progressStates: ConcurrentHashMap<String, ProgressStateSnapshot> = ConcurrentHashMap()
     ) {
         fun toProto(): TaskExecutionInfo = taskExecutionInfo {
             invocationId = this@TaskState.invocationId
@@ -33,6 +64,8 @@ class RunTracker(private val maxRecentRuns: Int = 50) {
             if (this@TaskState.errorMessage.isNotBlank()) {
                 errorMessage = this@TaskState.errorMessage
             }
+            val ordered = this@TaskState.progressStates.values.sortedBy { it.sequence }
+            progressStates.addAll(ordered.map { it.toProto() })
         }
     }
 
@@ -112,6 +145,31 @@ class RunTracker(private val maxRecentRuns: Int = 50) {
         task.completedAtMillis = System.currentTimeMillis()
         task.outputs.putAll(outputs)
         task.errorMessage = errorMessage
+    }
+
+    fun onTaskProgress(
+        runId: String,
+        invocationId: String,
+        taskName: String,
+        snapshot: ProgressStateSnapshot
+    ) {
+        val run = activeRuns[runId] ?: return
+        val task = run.tasks.computeIfAbsent(invocationId) { TaskState(invocationId, taskName) }
+        task.progressStates.compute(snapshot.id) { _, existing ->
+            if (existing == null) {
+                if (task.progressStates.size < MAX_RUN_TRACKER_PROGRESS_STATES) snapshot else null
+            } else {
+                if (existing.sequence > snapshot.sequence) {
+                    existing
+                } else if (existing.status.isTerminal && !snapshot.status.isTerminal) {
+                    existing
+                } else if (existing.sequence == snapshot.sequence && existing.status.isTerminal) {
+                    existing
+                } else {
+                    snapshot
+                }
+            }
+        }
     }
 
     fun onRunCompleted(runId: String, state: String) {

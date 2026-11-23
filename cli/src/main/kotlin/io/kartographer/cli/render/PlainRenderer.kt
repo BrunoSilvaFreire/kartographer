@@ -20,6 +20,46 @@ class PlainRenderer : Renderer {
     }
 
     private val summary = LinkedHashMap<String, Pair<String, Map<String, String>>>()
+    private val stateTrackers = mutableMapOf<String, PlainStateTracker>()
+    private val trackedSnapshots = mutableMapOf<String, MutableMap<String, io.kartographer.core.model.ProgressStateSnapshot>>()
+    private val timings = mutableMapOf<String, ProgressFormatters.Timing>()
+
+    private fun progressText(taskName: String, stateId: String, snapshot: io.kartographer.core.model.ProgressStateSnapshot): String {
+        val path = buildPath(taskName, stateId)
+        val depth = trackedSnapshots[taskName].orEmpty().let { states ->
+            var parent = snapshot.parentId
+            var count = 0
+            while (parent != null && count < states.size) { count++; parent = states[parent]?.parentId }
+            count
+        }
+        val bar = if (snapshot.isDeterminate) ProgressFormatters.renderBar(snapshot.fraction) + " " else ""
+        val metrics = timings.getOrPut("$taskName:$stateId") {
+            ProgressFormatters.Timing(snapshot.startedAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis())
+        }.format(snapshot)
+        val phase = snapshot.phase?.let { " - $it" }.orEmpty()
+        val status = if (snapshot.status.isTerminal) " [${snapshot.status.name.lowercase()}]" else ""
+        return "[${taskName}] ${"  ".repeat(depth)}$path: $bar${ProgressFormatters.formatCount(snapshot)} | $metrics$phase$status"
+    }
+
+    private data class PlainStateTracker(
+        var lastLoggedSnapshot: io.kartographer.core.model.ProgressStateSnapshot? = null,
+        var lastLoggedAtMillis: Long = 0L,
+        var lastLoggedPercent: Int? = null,
+        var createdLogged: Boolean = false,
+        var terminalLogged: Boolean = false
+    )
+
+    private fun buildPath(taskName: String, stateId: String): String {
+        val taskStates = trackedSnapshots[taskName].orEmpty()
+        val segments = mutableListOf<String>()
+        var cur = taskStates[stateId]
+        val seen = mutableSetOf<String>()
+        while (cur != null && seen.add(cur.id)) {
+            segments.add(cur.label)
+            cur = cur.parentId?.let { taskStates[it] }
+        }
+        return segments.asReversed().joinToString(" / ")
+    }
 
     private fun printSummary() {
         if (summary.isEmpty()) return
@@ -61,6 +101,58 @@ class PlainRenderer : Renderer {
                 is ExecutionEvent.TaskOutputProduced -> {
                     val displayVal = if (event.secret) io.kartographer.core.model.SECRET_MASK else event.value
                     log("[${event.task.name}] Output [${event.name}]: $displayVal")
+                }
+                is ExecutionEvent.TaskProgress -> {
+                    val taskStates = trackedSnapshots.computeIfAbsent(event.task.name) { mutableMapOf() }
+                    val existing = taskStates[event.stateId]
+                    val isStale = existing != null && (
+                        existing.sequence > event.snapshot.sequence ||
+                        (existing.status.isTerminal && !event.snapshot.status.isTerminal) ||
+                        (existing.sequence == event.snapshot.sequence && existing.status.isTerminal && !event.snapshot.status.isTerminal)
+                    )
+                    if (isStale) {
+                        continue
+                    }
+                    taskStates[event.stateId] = event.snapshot
+                    timings.getOrPut("${event.task.name}:${event.stateId}") {
+                        ProgressFormatters.Timing(event.snapshot.startedAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis())
+                    }.format(event.snapshot)
+                    val key = "${event.task.name}:${event.stateId}"
+                    val tracker = stateTrackers.computeIfAbsent(key) { PlainStateTracker() }
+                    val now = System.currentTimeMillis()
+                    val snapshot = event.snapshot
+
+                    if (!tracker.createdLogged) {
+                        tracker.createdLogged = true
+                        tracker.lastLoggedSnapshot = snapshot
+                        tracker.lastLoggedAtMillis = now
+                        tracker.lastLoggedPercent = snapshot.fraction?.let { (it * 100).toInt() }
+                        log(progressText(event.task.name, event.stateId, snapshot))
+                    } else if (snapshot.status.isTerminal) {
+                        if (!tracker.terminalLogged) {
+                            tracker.terminalLogged = true
+                            tracker.lastLoggedSnapshot = snapshot
+                            tracker.lastLoggedAtMillis = now
+                            tracker.lastLoggedPercent = snapshot.fraction?.let { (it * 100).toInt() }
+                            log(progressText(event.task.name, event.stateId, snapshot))
+                        }
+                    } else {
+                        val prev = tracker.lastLoggedSnapshot
+                        val newPct = snapshot.fraction?.let { (it * 100).toInt() }
+                        val oldPct = tracker.lastLoggedPercent
+                        val pctJump = newPct != null && (oldPct == null || kotlin.math.abs(newPct - oldPct) >= 10)
+                        val totalChanged = snapshot.total != prev?.total
+                        val phaseChanged = snapshot.phase != prev?.phase
+                        val timeElapsed = now - tracker.lastLoggedAtMillis
+                        val countChangedSignificantly = snapshot.isCountOnly && timeElapsed >= 1000L
+
+                        if ((pctJump || totalChanged || phaseChanged || countChangedSignificantly) && timeElapsed >= 200L) {
+                            tracker.lastLoggedSnapshot = snapshot
+                            tracker.lastLoggedAtMillis = now
+                            tracker.lastLoggedPercent = newPct
+                            log(progressText(event.task.name, event.stateId, snapshot))
+                        }
+                    }
                 }
                 is ExecutionEvent.TaskCompleted -> {
                     val status = when (val res = event.result) {

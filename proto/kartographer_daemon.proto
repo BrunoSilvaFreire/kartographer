@@ -256,6 +256,38 @@ message TaskStopped {
   string invocation_id = 3;
 }
 
+enum ProgressStatusProto {
+  PROGRESS_RUNNING = 0;
+  PROGRESS_DONE = 1;
+  PROGRESS_FAILED = 2;
+  PROGRESS_CANCELLED = 3;
+}
+
+message ProgressStateSnapshotProto {
+  string id = 1;
+  string label = 2;
+  optional string parent_id = 3;
+  optional int64 expected = 4;
+  optional int64 total = 5;
+  optional int64 current = 6;
+  optional string unit = 7;
+  optional string phase = 8;
+  ProgressStatusProto status = 9;
+  int64 sequence = 10;
+  int64 started_at_millis = 11;
+  int64 updated_at_millis = 12;
+  double recent_rate_per_second = 13;
+}
+
+message TaskProgress {
+  string task = 1;
+  string invocation_id = 2;
+  string state_id = 3;
+  optional string parent_id = 4;
+  ProgressStateSnapshotProto snapshot = 5;
+  ProgressStatusProto status = 6;
+}
+
 enum PromptKind {
   PROMPT_GENERIC = 0;
   // The pre-run sudo prompt. Carries `elevated_tasks` so the CLI can print the same banner
@@ -298,6 +330,7 @@ message RunServerMessage {
     TaskOutputProduced task_output_produced = 9;
     TaskReady task_ready = 10;
     TaskStopped task_stopped = 11;
+    TaskProgress task_progress = 12;
   }
 }
 
@@ -318,6 +351,7 @@ message TaskExecutionInfo {
   map<string, string> outputs = 5;
   string error_message = 6;
   string invocation_id = 7;
+  repeated ProgressStateSnapshotProto progress_states = 8;
 }
 
 message RunInfo {

@@ -136,6 +136,7 @@ class ConcurrentScheduler(private val allNodes: Map<TaskId, Node>) {
             jobs.computeIfAbsent(node) {
                 val readyGate = ready.computeIfAbsent(node) { CompletableDeferred() }
                 async {
+                    var registry: io.kartographer.core.model.TaskProgressRegistry? = null
                     try {
                         val dependencies = plan.dependencies[node].orEmpty()
                         val dependencyJobs = dependencies.associateWith { schedule(it.node) }
@@ -191,6 +192,8 @@ class ConcurrentScheduler(private val allNodes: Map<TaskId, Node>) {
                             }
                         } else delegateObserver
 
+                        val taskRegistry = io.kartographer.core.model.TaskProgressRegistry(node, node.ref.id, taskObserver)
+                        registry = taskRegistry
                         val taskContext = context.copy(
                             task = task,
                             executionNode = node,
@@ -201,7 +204,8 @@ class ConcurrentScheduler(private val allNodes: Map<TaskId, Node>) {
                             serviceReadySignal = if (readiness == ReadinessCondition.Signal) ({ readinessReached.complete(Unit) }) else null,
                             emittedOutputConsumer = { name, value, secret ->
                                 liveOutputs[name] = EmittedOutput(value, secret)
-                            }
+                            },
+                            progressRegistry = taskRegistry
                         )
                         val finalContext = taskContext.copy(
                             executionEnvironment = context.executionEnvironment ?: HostExecutionEnvironment(taskContext)
@@ -353,15 +357,19 @@ class ConcurrentScheduler(private val allNodes: Map<TaskId, Node>) {
                             readyGate.complete(Unit)
                             when (result) {
                                 is ExecutionResult.Success -> {
+                                    registry?.closeAllRemaining(io.kartographer.core.model.ProgressStatus.DONE)
                                     ran.add(node)
                                     if (!task.alwaysRuns) withContext(resolution) {
                                         TaskStateStore.saveState(invocationContext, task, result.outputs)
                                     }
                                     context.observer?.onEvent(ExecutionEvent.TaskCompleted(node, result, resultRendered))
                                 }
-                                is ExecutionResult.UpToDate ->
+                                is ExecutionResult.UpToDate -> {
+                                    registry?.closeAllRemaining(io.kartographer.core.model.ProgressStatus.DONE)
                                     context.observer?.onEvent(ExecutionEvent.TaskCompleted(node, result, resultRendered))
+                                }
                                 is ExecutionResult.Failure -> {
+                                    registry?.closeAllRemaining(io.kartographer.core.model.ProgressStatus.FAILED)
                                     context.observer?.onEvent(ExecutionEvent.TaskCompleted(node, result, resultRendered))
                                     throw TaskFailed(result)
                                 }
@@ -371,6 +379,7 @@ class ConcurrentScheduler(private val allNodes: Map<TaskId, Node>) {
                             leases?.releaseAll()
                         }
                     } catch (cancelled: CancellationException) {
+                        registry?.closeAllRemaining(io.kartographer.core.model.ProgressStatus.CANCELLED)
                         if (isService(node)) {
                             withContext(NonCancellable) {
                                 context.observer?.onEvent(ExecutionEvent.TaskStopped(node))
@@ -378,10 +387,12 @@ class ConcurrentScheduler(private val allNodes: Map<TaskId, Node>) {
                         }
                         throw cancelled
                     } catch (failure: TaskFailed) {
+                        registry?.closeAllRemaining(io.kartographer.core.model.ProgressStatus.FAILED)
                         readyGate.completeExceptionally(failure)
                         if (isService(node) && node !in expectedStops) fatalServiceFailure.complete(failure)
                         throw failure
                     } catch (error: Throwable) {
+                        registry?.closeAllRemaining(io.kartographer.core.model.ProgressStatus.FAILED)
                         val outputs = (node as? InvocationNode)?.task?.buildOutputsAny() ?: NoOutputs()
                         val failure = TaskFailed(ExecutionResult.Failure(error, 1, outputs))
                         readyGate.completeExceptionally(failure)

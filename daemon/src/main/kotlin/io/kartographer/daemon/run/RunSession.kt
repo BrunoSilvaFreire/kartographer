@@ -39,12 +39,16 @@ import io.kartographer.daemon.proto.taskQueued
 import io.kartographer.daemon.proto.taskStarted
 import io.kartographer.daemon.proto.taskReady
 import io.kartographer.daemon.proto.taskStopped
+import io.kartographer.daemon.proto.taskProgress
 import io.kartographer.daemon.proto.resolvedDependency
 import io.kartographer.daemon.proto.TaskExecutionState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import io.kartographer.daemon.proto.taskOutputProduced
@@ -53,6 +57,9 @@ import java.nio.file.Paths
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 
 /**
  * One `karto run` invocation, executing on the daemon while its terminal lives in the CLI.
@@ -68,10 +75,15 @@ class RunSession(
 ) {
     companion object {
         private val logger = LoggerFactory.getLogger(RunSession::class.java)
+        const val CRITICAL_BUFFER_CAPACITY = 64
     }
 
     private val pendingPrompts = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val stdinChannel = Channel<String>(Channel.UNLIMITED)
+    private val criticalEvents = Channel<RunServerMessage>(CRITICAL_BUFFER_CAPACITY)
+    private val pendingProgressUpdates = ConcurrentHashMap<Pair<String, String>, RunServerMessage>()
+    private val progressSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var executionJob: Job? = null
 
     /** Delivers a CLI stdin chunk to running tasks. */
     fun onStdin(data: String) {
@@ -90,7 +102,31 @@ class RunSession(
         }
     }
 
-    suspend fun execute() {
+    /** Cancels the session, closes critical channels to wake any blocked senders, and releases prompts. */
+    fun cancel(reason: String = "cancelled") {
+        criticalEvents.close(CancellationException(reason))
+        abandonPrompts(reason)
+    }
+
+    suspend fun execute() = coroutineScope {
+        executionJob = coroutineContext.job
+        val pumpJob = launch { runOutboundPump() }
+        try {
+            executeInternal()
+            criticalEvents.close()
+            pumpJob.join()
+        } catch (c: CancellationException) {
+            cancel("execution cancelled")
+            pumpJob.cancel()
+            throw c
+        } finally {
+            cancel("execution finished")
+            pumpJob.cancel()
+            executionJob = null
+        }
+    }
+
+    private suspend fun executeInternal() {
         val target = project.nodes[TaskId(start.taskName)]
         if (target == null) {
             emit(runServerMessage { error = runError { message = "Node '${start.taskName}' not found."; exitCode = 1 } })
@@ -295,9 +331,57 @@ class RunSession(
     }
 
     private fun emit(message: RunServerMessage) {
-        // The channel is unlimited, so this never drops and never suspends; ordering is what
-        // matters, and a single producer per session preserves it.
-        outbound.trySend(message)
+        val result = criticalEvents.trySend(message)
+        if (result.isSuccess) return
+        if (result.isClosed) return
+
+        val job = executionJob
+        if (job == null || !job.isActive) return
+
+        try {
+            runBlocking(job) {
+                criticalEvents.send(message)
+            }
+        } catch (_: CancellationException) {
+            // Cancelled while waiting for space; return immediately to unblock producer
+        } catch (_: Exception) {
+            // Channel closed or send failed; return immediately to unblock producer
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    private suspend fun runOutboundPump() {
+        while (true) {
+            val critical = criticalEvents.tryReceive().getOrNull()
+            if (critical != null) {
+                outbound.send(critical)
+                continue
+            }
+
+            var sent = false
+            for (key in pendingProgressUpdates.keys().toList()) {
+                val msg = pendingProgressUpdates.remove(key) ?: continue
+                outbound.send(msg)
+                sent = true
+                break
+            }
+            if (sent) continue
+
+            if (criticalEvents.isClosedForReceive && pendingProgressUpdates.isEmpty()) {
+                break
+            }
+
+            select<Unit> {
+                criticalEvents.onReceiveCatching { result ->
+                    if (result.isSuccess) {
+                        outbound.send(result.getOrThrow())
+                    }
+                }
+                progressSignal.onReceiveCatching {
+                    // Woken up to drain progress updates
+                }
+            }
+        }
     }
 
     /** Bridges scheduler events onto the wire. */
@@ -377,6 +461,28 @@ class RunSession(
                             invocationId = event.task.executionId
                         }
                     }
+                }
+                is ExecutionEvent.TaskProgress -> {
+                    runTracker?.onTaskProgress(runId, event.invocationId, event.task.name, event.snapshot)
+                    val progressMsg = runServerMessage {
+                        taskProgress = taskProgress {
+                            task = event.task.name
+                            invocationId = event.invocationId
+                            stateId = event.stateId
+                            event.parentId?.let { parentId = it }
+                            status = event.status.toProto()
+                            snapshot = event.snapshot.toProto()
+                        }
+                    }
+                    val key = event.invocationId to event.stateId
+                    if (event.snapshot.sequence == 1L || event.status.isTerminal) {
+                        pendingProgressUpdates.remove(key)
+                        emit(progressMsg)
+                    } else {
+                        pendingProgressUpdates[key] = progressMsg
+                        progressSignal.trySend(Unit)
+                    }
+                    return
                 }
                 // Prompt traffic is driven by StreamPrompter, which owns the request ids; the
                 // observer's own prompt events would carry none and are redundant here.

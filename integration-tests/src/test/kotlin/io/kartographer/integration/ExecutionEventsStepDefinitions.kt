@@ -28,6 +28,7 @@ class ExecutionEventsStepDefinitions {
                 is ExecutionEvent.TaskOutput -> "TaskOutput"
                 is ExecutionEvent.TaskOutputProduced -> "TaskOutputProduced"
                 is ExecutionEvent.TaskCompleted -> "TaskCompleted"
+                is ExecutionEvent.TaskProgress -> "TaskProgress"
                 is ExecutionEvent.PipelineCompleted -> "PipelineCompleted"
                 is ExecutionEvent.PromptRequested -> "PromptRequested"
                 is ExecutionEvent.PromptCompleted -> "PromptCompleted"

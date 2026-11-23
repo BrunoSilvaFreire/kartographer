@@ -1,6 +1,9 @@
 package io.kartographer.core.model
 
+import kotlinx.coroutines.CancellationException
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 interface UserPrompter {
     fun prompt(message: String, secret: Boolean = false): String
@@ -55,7 +58,8 @@ data class ExecutionContext(
     val dependencyTasks: Map<String, Task<*, *>> = emptyMap(),
     /** Scheduler-owned hooks used by service tasks. Pipeline code should use [markReady] and [emitOutput]. */
     val serviceReadySignal: (() -> Unit)? = null,
-    val emittedOutputConsumer: ((String, Any?, Boolean) -> Unit)? = null
+    val emittedOutputConsumer: ((String, Any?, Boolean) -> Unit)? = null,
+    val progressRegistry: TaskProgressRegistry? = null
 )
 
 /** Marks a signal-based service ready. Repeated calls are intentionally harmless. */
@@ -190,4 +194,388 @@ suspend fun ExecutionContext.executeSpec(spec: ExecSpec): ExecutionResult<NoOutp
 suspend fun ExecutionContext.executeBash(block: BashSpec.() -> Unit): ExecutionResult<NoOutputs> {
     val spec = BashSpec().apply(block)
     return executeSpec(spec)
+}
+
+enum class ProgressStatus {
+    RUNNING,
+    DONE,
+    FAILED,
+    CANCELLED;
+
+    val isTerminal: Boolean get() = this != RUNNING
+}
+
+data class ProgressStateSnapshot(
+    val id: String,
+    val label: String,
+    val parentId: String? = null,
+    val expected: Long? = null,
+    val total: Long? = null,
+    val current: Long? = null,
+    val unit: String? = null,
+    val phase: String? = null,
+    val status: ProgressStatus = ProgressStatus.RUNNING,
+    val sequence: Long = 0L,
+    val startedAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val recentRatePerSecond: Double = 0.0
+) {
+    val effectiveDenominator: Long? get() = total ?: expected
+
+    val isIndeterminate: Boolean get() = effectiveDenominator == null && current == null
+    val isCountOnly: Boolean get() = effectiveDenominator == null && current != null
+    val isDeterminate: Boolean get() = effectiveDenominator != null
+
+    val fraction: Double? get() {
+        val denom = effectiveDenominator ?: return null
+        val cur = current ?: 0L
+        if (denom <= 0L) return 0.0
+        return (cur.toDouble() / denom.toDouble()).coerceIn(0.0, 1.0)
+    }
+}
+
+interface ProgressHandle : AutoCloseable {
+    val id: String
+    val label: String
+    val parentId: String?
+    val expected: Long?
+    val unit: String?
+    val snapshot: ProgressStateSnapshot
+
+    fun update(
+        current: Long? = null,
+        total: Long? = null,
+        phase: String? = null,
+        clearTotal: Boolean = false
+    )
+
+    fun createChild(
+        label: String,
+        id: String = label,
+        expected: Long? = null,
+        total: Long? = null,
+        unit: String? = null
+    ): ProgressHandle
+
+    suspend fun <R> withChild(
+        label: String,
+        id: String = label,
+        expected: Long? = null,
+        total: Long? = null,
+        unit: String? = null,
+        block: suspend (ProgressHandle) -> R
+    ): R
+
+    suspend fun <R> withProgress(
+        label: String,
+        id: String = label,
+        expected: Long? = null,
+        total: Long? = null,
+        unit: String? = null,
+        block: suspend (ProgressHandle) -> R
+    ): R = withChild(label, id, expected, total, unit, block)
+
+    fun close(status: ProgressStatus = ProgressStatus.DONE)
+
+    override fun close() {
+        close(ProgressStatus.DONE)
+    }
+}
+
+private const val MAX_PROGRESS_STATES = 500
+private const val MAX_TEXT_LENGTH = 256
+private const val MAX_ID_LENGTH = 128
+private const val MAX_UNIT_LENGTH = 64
+
+private fun validateProgressText(text: String, field: String, maxLen: Int) {
+    require(text.isNotBlank()) { "$field must not be blank" }
+    require(text.length <= maxLen) { "$field length (${text.length}) exceeds maximum allowed length of $maxLen" }
+    require(text.none { it.isISOControl() }) { "$field must not contain control characters" }
+}
+
+private fun validateOptionalProgressText(text: String?, field: String, maxLen: Int) {
+    if (text == null) return
+    require(text.length <= maxLen) { "$field length (${text.length}) exceeds maximum allowed length of $maxLen" }
+    require(text.none { it.isISOControl() }) { "$field must not contain control characters" }
+}
+
+class ProgressStateEntry(
+    val id: String,
+    val label: String,
+    val parentId: String?,
+    val expected: Long?,
+    val unit: String?,
+    var total: Long?,
+    var current: Long?,
+    var phase: String?,
+    var status: ProgressStatus = ProgressStatus.RUNNING,
+    var sequence: Long = 1L
+) {
+    val startedAtMillis: Long = System.currentTimeMillis()
+    var updatedAtMillis: Long = startedAtMillis
+    var recentRatePerSecond: Double = 0.0
+    val rateSamples = ArrayDeque<Pair<Long, Long>>()
+    val lock = Any()
+    val children = CopyOnWriteArrayList<String>()
+
+    fun snapshotInternal(): ProgressStateSnapshot = ProgressStateSnapshot(
+        id = id,
+        label = label,
+        parentId = parentId,
+        expected = expected,
+        total = total,
+        current = current,
+        unit = unit,
+        phase = phase,
+        status = status,
+        sequence = sequence,
+        startedAtMillis = startedAtMillis,
+        updatedAtMillis = updatedAtMillis,
+        recentRatePerSecond = recentRatePerSecond
+    )
+}
+
+class TaskProgressRegistry(
+    val node: Node,
+    val invocationId: String,
+    val observer: ExecutionObserver?
+) {
+    private val lock = Any()
+    private val entries = ConcurrentHashMap<String, ProgressStateEntry>()
+    private val rootIds = CopyOnWriteArrayList<String>()
+    var isClosed = false
+        private set
+
+    fun register(
+        label: String,
+        id: String,
+        parentId: String?,
+        expected: Long?,
+        total: Long?,
+        unit: String?
+    ): ProgressHandle {
+        validateProgressText(id, "Progress id", MAX_ID_LENGTH)
+        validateProgressText(label, "Progress label", MAX_TEXT_LENGTH)
+        validateOptionalProgressText(unit, "Progress unit", MAX_UNIT_LENGTH)
+        expected?.let { require(it > 0) { "expected must be positive, was $it" } }
+        total?.let { require(it > 0) { "total must be positive, was $it" } }
+
+        val (entry, snapshot) = synchronized(lock) {
+            check(!isClosed) { "Cannot register progress on closed invocation '$invocationId'" }
+            check(entries.size < MAX_PROGRESS_STATES) { "Exceeded maximum progress states limit of $MAX_PROGRESS_STATES" }
+            if (entries.containsKey(id)) {
+                throw IllegalArgumentException("Progress state with id '$id' already exists in invocation '$invocationId'")
+            }
+
+            if (parentId != null) {
+                val parent = entries[parentId]
+                    ?: throw IllegalArgumentException("Parent progress state '$parentId' not found in invocation '$invocationId'")
+                synchronized(parent.lock) {
+                    check(!parent.status.isTerminal) { "Cannot create child under closed parent '$parentId'" }
+                }
+                parent.children.add(id)
+            } else {
+                rootIds.add(id)
+            }
+
+            val newEntry = ProgressStateEntry(
+                id = id,
+                label = label,
+                parentId = parentId,
+                expected = expected,
+                unit = unit,
+                total = total,
+                current = null,
+                phase = null,
+                status = ProgressStatus.RUNNING,
+                sequence = 1L
+            )
+            entries[id] = newEntry
+            newEntry to newEntry.snapshotInternal()
+        }
+
+        synchronized(entry.lock) {
+            emit(entry, snapshot)
+        }
+        return ProgressHandleImpl(entry)
+    }
+
+    private fun emit(entry: ProgressStateEntry, snapshot: ProgressStateSnapshot) {
+        observer?.onEvent(
+            ExecutionEvent.TaskProgress(
+                task = node,
+                invocationId = invocationId,
+                stateId = entry.id,
+                parentId = entry.parentId,
+                snapshot = snapshot,
+                status = snapshot.status
+            )
+        )
+    }
+
+    private inner class ProgressHandleImpl(private val entry: ProgressStateEntry) : ProgressHandle {
+        override val id: String get() = entry.id
+        override val label: String get() = entry.label
+        override val parentId: String? get() = entry.parentId
+        override val expected: Long? get() = entry.expected
+        override val unit: String? get() = entry.unit
+        override val snapshot: ProgressStateSnapshot get() = synchronized(entry.lock) { entry.snapshotInternal() }
+
+        override fun update(
+            current: Long?,
+            total: Long?,
+            phase: String?,
+            clearTotal: Boolean
+        ) {
+            check(!isClosed) { "Cannot update progress on closed invocation '$invocationId'" }
+            current?.let { require(it >= 0) { "current must be non-negative, was $it" } }
+            total?.let { require(it > 0) { "total must be positive, was $it" } }
+            validateOptionalProgressText(phase, "Progress phase", MAX_TEXT_LENGTH)
+
+            synchronized(entry.lock) {
+                check(!entry.status.isTerminal) { "Cannot update progress state '$id' after reaching terminal status ${entry.status}" }
+                if (current != null) entry.current = current
+                if (clearTotal) {
+                    entry.total = null
+                } else if (total != null) {
+                    entry.total = total
+                }
+                if (phase != null) entry.phase = phase
+                val now = System.currentTimeMillis()
+                entry.updatedAtMillis = now
+                if (current != null) {
+                    if (entry.rateSamples.isEmpty() || entry.rateSamples.last().second != current) {
+                        entry.rateSamples.addLast(now to current)
+                    }
+                    while (entry.rateSamples.size > 1 && entry.rateSamples[1].first <= now - 5_000L) {
+                        entry.rateSamples.removeFirst()
+                    }
+                    val first = entry.rateSamples.first()
+                    val seconds = (now - first.first) / 1000.0
+                    entry.recentRatePerSecond = if (seconds > 0 && current > first.second) (current - first.second) / seconds else 0.0
+                }
+                entry.sequence++
+                val snapshot = entry.snapshotInternal()
+                emit(entry, snapshot)
+            }
+        }
+
+        override fun createChild(
+            label: String,
+            id: String,
+            expected: Long?,
+            total: Long?,
+            unit: String?
+        ): ProgressHandle = register(label, id, parentId = entry.id, expected = expected, total = total, unit = unit)
+
+        override suspend fun <R> withChild(
+            label: String,
+            id: String,
+            expected: Long?,
+            total: Long?,
+            unit: String?,
+            block: suspend (ProgressHandle) -> R
+        ): R {
+            val child = createChild(label, id, expected, total, unit)
+            return try {
+                val result = block(child)
+                child.close(ProgressStatus.DONE)
+                result
+            } catch (c: CancellationException) {
+                child.close(ProgressStatus.CANCELLED)
+                throw c
+            } catch (t: Throwable) {
+                child.close(ProgressStatus.FAILED)
+                throw t
+            }
+        }
+
+        override fun close(status: ProgressStatus) {
+            closeSubtree(entry.id, status)
+        }
+    }
+
+    fun closeSubtree(stateId: String, status: ProgressStatus) {
+        val entry = entries[stateId] ?: return
+        for (childId in entry.children.asReversed()) {
+            closeSubtree(childId, if (status == ProgressStatus.DONE) ProgressStatus.DONE else ProgressStatus.CANCELLED)
+        }
+        synchronized(entry.lock) {
+            if (!entry.status.isTerminal) {
+                entry.status = status
+                entry.updatedAtMillis = System.currentTimeMillis()
+                entry.sequence++
+                val terminalSnapshot = entry.snapshotInternal()
+                emit(entry, terminalSnapshot)
+            }
+        }
+    }
+
+    fun closeAllRemaining(status: ProgressStatus) {
+        val rootsToClose = synchronized(lock) {
+            isClosed = true
+            rootIds.asReversed().toList()
+        }
+        for (rootId in rootsToClose) {
+            closeSubtree(rootId, status)
+        }
+    }
+
+    fun snapshot(stateId: String): ProgressStateSnapshot? = entries[stateId]?.let {
+        synchronized(it.lock) { it.snapshotInternal() }
+    }
+
+    fun allSnapshots(): Map<String, ProgressStateSnapshot> = entries.mapValues { (_, entry) ->
+        synchronized(entry.lock) { entry.snapshotInternal() }
+    }
+}
+
+fun ExecutionContext.createProgress(
+    label: String? = null,
+    id: String? = null,
+    expected: Long? = null,
+    total: Long? = null,
+    unit: String? = null
+): ProgressHandle {
+    val registry = progressRegistry ?: (variables.computeIfAbsent("__progress_registry__") {
+        val node = executionNode ?: task ?: Group(invocationId ?: "standalone")
+        TaskProgressRegistry(node, invocationId ?: node.name, observer)
+    } as TaskProgressRegistry)
+
+    val isDefaultRoot = (id == null || id == "root") && (label == null || label == (executionNode?.name ?: task?.name))
+    val resolvedExpected = expected ?: if (isDefaultRoot) task?.progressSpec?.expected else null
+    val resolvedUnit = unit ?: if (isDefaultRoot) task?.progressSpec?.unit else null
+    val resolvedLabel = label ?: executionNode?.name ?: task?.name ?: "progress"
+    val resolvedId = id ?: if (isDefaultRoot) "root" else resolvedLabel
+
+    return registry.register(
+        label = resolvedLabel,
+        id = resolvedId,
+        parentId = null,
+        expected = resolvedExpected,
+        total = total,
+        unit = resolvedUnit
+    )
+}
+
+suspend fun <R> ExecutionContext.withProgress(
+    label: String? = null,
+    id: String? = null,
+    expected: Long? = null,
+    total: Long? = null,
+    unit: String? = null,
+    block: suspend (ProgressHandle) -> R
+): R {
+    val handle = createProgress(label, id, expected, total, unit)
+    return try {
+        val result = block(handle)
+        handle.close(ProgressStatus.DONE)
+        result
+    } catch (c: CancellationException) {
+        handle.close(ProgressStatus.CANCELLED)
+        throw c
+    } catch (t: Throwable) {
+        handle.close(ProgressStatus.FAILED)
+        throw t
+    }
 }
