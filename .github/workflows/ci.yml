@@ -2,11 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [master, "feat/**", "codex/**"]
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
 
 permissions:
   contents: read
+  # JUnit results are published as check-run annotations on the commit; coverage is commented
+  # on pull requests. Both need write access to the respective GitHub surface.
+  checks: write
+  pull-requests: write
 
 jobs:
   build:
@@ -58,6 +63,19 @@ jobs:
             -x :daemon:test -x :integration-tests:test \
             --console=plain
 
+      - name: Publish test report
+        if: always()
+        uses: mikepenz/action-junit-report@v4
+        with:
+          # One check run per OS, attached to the commit and visible in the PR checks tab.
+          report_paths: "**/build/test-results/test/*.xml"
+          check_name: "Test results (${{ matrix.os }})"
+          detailed_summary: true
+          include_passed: false
+          require_tests: false
+          # The build step already fails the job; this step's job is to annotate, not gate.
+          fail_on_failure: false
+
       - name: Verify the native installer was produced
         shell: bash
         run: |
@@ -77,6 +95,27 @@ jobs:
             */build/reports/jacoco/test
             */*/build/reports/jacoco/test
           if-no-files-found: ignore
+
+      - name: Summarize coverage
+        if: always() && runner.os != 'Windows' && hashFiles('build/reports/jacoco/coverageReport/coverageReport.xml') != ''
+        uses: irongut/CodeCoverageSummary@v1.3.0
+        with:
+          filename: build/reports/jacoco/coverageReport/coverageReport.xml
+          badge: true
+          fail_below_min: false
+          format: markdown
+          hide_branch_rate: false
+          hide_complexity: true
+          indicators: true
+          output: both
+          thresholds: "80 90"
+
+      - name: Comment coverage on the pull request
+        if: always() && runner.os != 'Windows' && github.event_name == 'pull_request' && hashFiles('code-coverage-results.md') != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: coverage
+          path: code-coverage-results.md
 
       - name: Smoke test the bundle (Linux)
         if: runner.os != 'Windows'
