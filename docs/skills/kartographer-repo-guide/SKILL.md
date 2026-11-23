@@ -52,6 +52,22 @@ Local pipelines: `karto tasks`, `karto graph`, `karto run <task>`, `karto ps [--
 `karto logs [run] [--task]`. The daemon auto-starts; `-p/--pipeline` selects a `.kts` path or a
 compiled class name, `-d/--project-dir` overrides the directory.
 
+The repository's own `karto.kts` mirrors the release workflows for a bootstrapped CLI:
+
+```bash
+karto run bootstrap      # :cli:installDist + :daemon:installDist
+karto run test           # unit tests (Gherkin excluded)
+karto run gherkin        # Cucumber suite
+karto run verify         # unit + Gherkin
+karto run coverage       # tests, merged report and the per-module 80% gate
+karto run stage-bundle   # :dist:stageBundle
+karto run local-smoke    # stage the bundle, then run its CLI (--help, doctor, skills)
+```
+
+`karto run gherkin` must not put `--tests` in `extraArgs`: Gradle parses a task option placed
+before the task name as a global option and fails. The integration module only contains the
+Cucumber runner, so no filter is needed.
+
 ## Stale-artifact playbook (do this first)
 
 Most "my change had no effect" reports in this repo's history were stale artifacts, not logic bugs.

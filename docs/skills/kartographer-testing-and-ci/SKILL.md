@@ -32,7 +32,7 @@ meaning of the units under test (scheduler, providers, plugins) is in `kartograp
 ./gradlew :core:unitCoverageReport    # fast per-module coverage (unit only)
 ./gradlew coverage                    # unit + e2e + merged report + 80% gate
 # Kartographer's own pipeline:
-karto run test / karto run gherkin / karto run verify / karto run coverage
+karto run test / gherkin / verify / coverage / local-smoke
 ```
 
 Coverage is enforced **per module** by `coverageVerify`: line coverage at or above 80% of the

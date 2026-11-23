@@ -142,10 +142,12 @@ Local entry points, from the repository root:
 The same targets are available through Kartographer itself:
 
 ```bash
-karto run test        # unit tests
+karto run bootstrap   # rebuild the local installDist bootstrap.sh links
+karto run test        # unit tests (the Gherkin module is excluded)
 karto run gherkin     # Gherkin suite
 karto run verify      # unit + Gherkin, no coverage gate
 karto run coverage    # everything CI enforces
+karto run local-smoke # stage the dist bundle and smoke-test its CLI
 ```
 
 Coverage is enforced **per module**: line coverage must stay at or above 80% of each module's
