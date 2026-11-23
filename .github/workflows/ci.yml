@@ -158,6 +158,16 @@ jobs:
           docker build -f dist/docker/Dockerfile -t kartographer:ci dist/build/bundle
           docker run --rm kartographer:ci --help
 
+      - name: Smoke test the repository pipeline (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :dist:stageBundle --console=plain -q
+          export KARTOGRAPHER_DAEMON_SOCKET="$RUNNER_TEMP/karto-pipeline.sock"
+          dist/build/bundle/bin/kartographer -d . tasks
+          dist/build/bundle/bin/kartographer -d . run gherkin --dry-run
+
       - name: Smoke test the bundle (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
