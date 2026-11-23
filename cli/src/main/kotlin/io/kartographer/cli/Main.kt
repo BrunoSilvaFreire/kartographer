@@ -711,7 +711,17 @@ fun main(args: Array<String>) {
     val newArgs = rewriteArgs(args.toList())
     Timing.mark("args rewritten")
     KartographerCommand()
-        .subcommands(TasksCommand(), GraphCommand(), RunCommand(), PsCommand(), StatusCommand(), PreferencesCommand(), LogsCommand())
+        .subcommands(
+            TasksCommand(),
+            GraphCommand(),
+            RunCommand(),
+            PsCommand(),
+            StatusCommand(),
+            PreferencesCommand(),
+            LogsCommand(),
+            DoctorCommand(),
+            SkillsCommand()
+        )
         .main(newArgs)
     Timing.mark("command finished")
 }
