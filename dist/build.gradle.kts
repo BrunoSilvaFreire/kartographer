@@ -36,7 +36,12 @@ dependencies {
 val bundleDir = layout.buildDirectory.dir("bundle")
 val startScriptsDir = layout.buildDirectory.dir("startScripts")
 val cliJvmOpts = listOf("-Xmx256m", "-XX:+UseSerialGC")
-val daemonJvmOpts = listOf("-Xmx1g", "-XX:MaxMetaspaceSize=384m", "-XX:G1PeriodicGCInterval=300000")
+val daemonJvmOpts = listOf(
+    "-Xmx1g",
+    "-XX:MaxMetaspaceSize=384m",
+    "-XX:G1PeriodicGCInterval=300000",
+    "-XX:-G1PeriodicGCInvokesConcurrent",
+)
 
 // The CLI (via Mosaic) and the daemon would otherwise resolve different coroutines versions,
 // leaving one launcher pointing at a jar the shared lib/ never contains. The bundle has to

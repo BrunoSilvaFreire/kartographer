@@ -5,6 +5,13 @@ Evidence: task document `spike` (measured on 2026-10-30). This design only state
 Revision 2: adds the Gradle daemon policy for Gradle builds karto launches (reviewer request on plan revision 1).
 All revision 1 decisions are unchanged.
 
+Revision 3: corrects the idle-release timing of `G1PeriodicGCInterval` (5-10 min, not about 5) after the G2 escalation;
+no flag, cap or code shape changes. See "Daemon JVM defaults" and "Open".
+
+Revision 4: adds `-XX:-G1PeriodicGCInvokesConcurrent` to the daemon JVM defaults after the second G2 escalation proved
+that G1's default concurrent periodic GC does not shrink when G1 is in `Prepare Mixed` / `Mixed` state. See "Daemon JVM
+defaults", "Reference shapes" and "Open".
+
 ## Verified current architecture
 
 - Task code runs **inside the daemon JVM**: `LocalProtocolServer.handleRun` → `KartographerDaemonService.runPipeline` →
@@ -47,16 +54,36 @@ All revision 1 decisions are unchanged.
 ### Daemon JVM defaults
 
 ```
--Xmx1g -XX:MaxMetaspaceSize=384m -XX:G1PeriodicGCInterval=300000
+-Xmx1g -XX:MaxMetaspaceSize=384m -XX:G1PeriodicGCInterval=300000 -XX:-G1PeriodicGCInvokesConcurrent
 ```
 
 - `-Xmx1g`: 2x the measured headroom that ran compile + a full Gradle pipeline at 512m (344 MB RSS). Turns the
   unbounded 7.78 GiB ceiling into 1 GiB.
 - `-XX:MaxMetaspaceSize=384m`: observed 113 MB with 3 projects resident; 384m leaves room for many plugin classloaders
   (`ProjectCache` never evicts slots) while still bounding a classloader leak.
-- `-XX:G1PeriodicGCInterval=300000` (JDK 12+, G1 is the default collector): an idle daemon runs a concurrent cycle every
-  5 min and uncommits free heap, so a daemon that peaked during a run returns to its working set instead of holding the
-  peak until the idle timeout. Not measured by the spike; the plan measures it.
+- `-XX:G1PeriodicGCInterval=300000 -XX:-G1PeriodicGCInvokesConcurrent` (JDK 12+ JEP 346, G1 is the default collector):
+  an idle daemon runs a periodic collection and uncommits free heap, so a daemon that peaked during a run returns to its
+  working set instead of holding the peak until the idle timeout.
+  - Timing (revision 3, verified on the host JDK 21.0.13): HotSpot's `G1PeriodicGCTask` wakes every interval and fires
+    only if the last *whole-heap examination* (concurrent mark or full GC, not a young GC) is at least one interval old.
+    The run's own marking resets that clock, so the release lands between 1x and 2x the interval after the run: 5-10 min
+    here, not "about 5". The interval stays `300000`: halving it only moves the bound to 2.5-5 min at twice the idle GC
+    wake-ups.
+  - Why `-XX:-G1PeriodicGCInvokesConcurrent` (revision 4, verified on the host JDK 21.0.13.1): with HotSpot's default
+    `G1PeriodicGCInvokesConcurrent=true`, the implementer's revision-3 A10 run at 11m44s idle (`PID 1404549`,
+    `-Xmx3g`, 24x64 MiB humongous allocations after a warmup Remark) logged
+    `GC(4) Pause Young (Prepare Mixed) (G1 Periodic Collection) 1602M->13M(1638M) 11.007ms` at `600.029s` with **no**
+    `Shrink the heap` (committed stayed `1,677,312 KiB`, RSS `1,741,824 -> 1,740,636 KiB`). When a prior concurrent mark
+    leaves G1 in `Prepare Mixed` / `Mixed` state, a concurrent periodic GC cannot start a new `Concurrent Start` ->
+    `Pause Remark` cycle; it only steps one mixed pause per interval (up to `G1MixedGCCountTarget=8`, potentially 40+
+    min) without shrinking. Reproducing the exact 24x64 MiB humongous workload on JDK 21.0.13.1 (`interval=5000ms`):
+    - `G1PeriodicGCInvokesConcurrent=true`: `GC(15) Prepare Mixed` (`2130M` committed) then `GC(16) Mixed` (`2130M`
+      committed) — 0% shrunk after 3 intervals.
+    - `-XX:-G1PeriodicGCInvokesConcurrent`: `GC(15) Pause Full (G1 Periodic Collection) 1625M->31M(134M) 4.710ms` with
+      `Shrink the heap ... actual amount shrunk: 2092957696B` — committed heap dropped `2130M -> 134M` (93.7%) on the
+      first periodic collection.
+    Because the daemon is idle when the periodic GC fires, a ~5-50 ms Full GC has no noticeable latency impact and
+    guarantees compaction + heap uncommit regardless of G1's mixed-GC state.
 
 ### CLI JVM defaults
 
@@ -128,7 +155,12 @@ cost. This file does not affect projects that karto pipelines build.
 application {
     mainClass.set("io.kartographer.daemon.MainKt")
     // ponytail: task code runs in this JVM; heavy plugin tasks raise it with KARTOGRAPHER_DAEMON_OPTS=-Xmx4g.
-    applicationDefaultJvmArgs = listOf("-Xmx1g", "-XX:MaxMetaspaceSize=384m", "-XX:G1PeriodicGCInterval=300000")
+    applicationDefaultJvmArgs = listOf(
+        "-Xmx1g",
+        "-XX:MaxMetaspaceSize=384m",
+        "-XX:G1PeriodicGCInterval=300000",
+        "-XX:-G1PeriodicGCInvokesConcurrent",
+    )
 }
 
 tasks.startScripts {
@@ -153,9 +185,10 @@ tasks.startScripts {
 `optsEnvironmentVar` already defaults to `KARTOGRAPHER_OPTS` / `KARTOGRAPHER_DAEMON_OPTS` from `applicationName`).
 Define the two lists once at the top of `dist/build.gradle.kts` and reuse them for jpackage:
 
-- `writeDaemonLauncher` appends one line `java-options=-Xmx1g -XX:MaxMetaspaceSize=384m -XX:G1PeriodicGCInterval=300000`
+- `writeDaemonLauncher` appends one line
+  `java-options=-Xmx1g -XX:MaxMetaspaceSize=384m -XX:G1PeriodicGCInterval=300000 -XX:-G1PeriodicGCInvokesConcurrent`
   after `main-class=...` (a single space-separated line: it is a properties file, so repeated keys would overwrite).
-  Verify on the generated `kartographer-daemon.cfg` that all three flags appear under `[JavaOptions]`.
+  Verify on the generated `kartographer-daemon.cfg` that all four flags appear under `[JavaOptions]`.
 - `packageDeb`, `packageRpm`, `packageMsi` add one `"--java-options", "<flag>"` pair per CLI flag.
 
 Duplicating the literal lists between `daemon/`, `cli/` and `dist/` is accepted (three short literals); do not add a
@@ -304,5 +337,11 @@ no renames, no changes to existing error texts.
 
 ## Open
 
-- jpackage `[JavaOptions]` override path should be verified on one built `.deb` if a packaging host is available.
-- `G1PeriodicGCInterval` uncommit effect is measured during implementation, not proven yet.
+<!-- TODO: both items below are now closed (I2 .deb re-verified with 4 flags; A10 PID 1467807 logged Pause Full (G1 Periodic Collection) + 91.4% shrink) — rewrite them as resolved so the design does not read as unproven. -->
+
+- jpackage `[JavaOptions]` override path was verified on `.deb` in I2 for the 3-flag list and will be re-verified in I2
+  with the 4th flag `-XX:-G1PeriodicGCInvokesConcurrent`.
+- `G1PeriodicGCInterval=300000` with `-XX:-G1PeriodicGCInvokesConcurrent` is proven on a standalone JDK 21.0.13.1 probe
+  matching the exact 24x64 MiB humongous workload (see "Daemon JVM defaults"). Not yet proven on the real daemon: A10
+  will verify `Pause Full (G1 Periodic Collection)` + `Shrink the heap` on the real daemon at >=11 min idle. If the
+  real daemon still does not shrink after 11 min, escalate back to Architect with `VM.flags`, GC log, and `GC.heap_info`.

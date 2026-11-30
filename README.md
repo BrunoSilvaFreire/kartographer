@@ -164,8 +164,11 @@ and container-image smoke test on Linux.
 The daemon defaults to a 1 GiB heap and 384 MiB metaspace; the CLI defaults to a 256 MiB heap and
 Serial GC. Override the daemon at startup with `KARTOGRAPHER_DAEMON_OPTS` (for example,
 `KARTOGRAPHER_DAEMON_OPTS=-Xmx4g`) or the CLI with `KARTOGRAPHER_OPTS=-Xmx512m`. These settings
-apply when each process starts; restart the daemon to change its heap. An idle daemon returns free
-heap periodically and exits after 60 minutes by default; set `KARTOGRAPHER_DAEMON_IDLE_MINUTES` to
+apply when each process starts; restart the daemon to change its heap. Because task code runs inside
+the daemon JVM, heavy in-daemon workloads that exceed the 1 GiB cap (such as large unbuffered
+database reads or sampling pilots) will fail with `OutOfMemoryError` unless they stream data or
+raise the cap via `KARTOGRAPHER_DAEMON_OPTS`. An idle daemon returns free heap 5–10 minutes after
+its last run and exits after 60 minutes by default; set `KARTOGRAPHER_DAEMON_IDLE_MINUTES` to
 change that timeout (`0` disables it).
 
 Gradle builds launched by Kartographer keep a Gradle daemon for 10 idle minutes by default. Set

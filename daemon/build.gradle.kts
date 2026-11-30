@@ -63,7 +63,12 @@ dependencies {
 
 application {
     mainClass.set("io.kartographer.daemon.MainKt")
-    applicationDefaultJvmArgs = listOf("-Xmx1g", "-XX:MaxMetaspaceSize=384m", "-XX:G1PeriodicGCInterval=300000")
+    applicationDefaultJvmArgs = listOf(
+        "-Xmx1g",
+        "-XX:MaxMetaspaceSize=384m",
+        "-XX:G1PeriodicGCInterval=300000",
+        "-XX:-G1PeriodicGCInvokesConcurrent",
+    )
 }
 
 tasks.startScripts {
